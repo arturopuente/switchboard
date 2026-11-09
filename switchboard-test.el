@@ -1670,5 +1670,14 @@ recorded in `switchboard-test--notified'."
       (switchboard-maybe-open))
     (should-not opened)))
 
+(ert-deftest switchboard-test-fold-summary ()
+  "A folded group says how many of its sessions run, are paused or exited."
+  (let ((mk (lambda (status) (switchboard--session-create :id "x" :name "x" :status status))))
+    (should (equal (switchboard--fold-summary
+                    (mapcar mk '(working ready paused waiting paused exited)))
+                   "3 active · 2 paused · 1 exited"))
+    (should (equal (switchboard--fold-summary (mapcar mk '(paused))) "1 paused"))
+    (should (equal (switchboard--fold-summary (mapcar mk '(ready stopped))) "2 active"))))
+
 (provide 'switchboard-test)
 ;;; switchboard-test.el ends here

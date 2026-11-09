@@ -2898,8 +2898,20 @@ has focus; another session on screen (in a split) only gets an outline."
                              :text-anchor "end"))
     (switchboard--image svg)))
 
-(defun switchboard--group-row (title count folded width pal &optional selected)
-  "Image for a group's header; SELECTED when point is on it."
+(defun switchboard--fold-summary (members)
+  "How many of MEMBERS run, are paused and have exited, as \"2 active · 1 paused\".
+Only the nonzero ones; nil when none are."
+  (let ((paused (cl-count 'paused members :key #'switchboard-session-status))
+        (exited (cl-count 'exited members :key #'switchboard-session-status)))
+    (string-join (delq nil (list (let ((n (- (length members) paused exited)))
+                                   (and (> n 0) (format "%d active" n)))
+                                 (and (> paused 0) (format "%d paused" paused))
+                                 (and (> exited 0) (format "%d exited" exited))))
+                 " · ")))
+
+(defun switchboard--group-row (title count folded width pal &optional selected summary)
+  "Image for a group's header; SELECTED when point is on it.
+SUMMARY, if any, follows the count: what a folded group hides."
   (let* ((fs (switchboard--font-size))
          (title-size (round (* 1.15 fs)))   ; a heading, a bit over the rows' text
          (h (round (* 2.0 fs)))
@@ -2912,9 +2924,13 @@ has focus; another session on screen (in a split) only gets an outline."
                      :stroke (switchboard--color 'window-divider) :stroke-width 1))
     (switchboard--svg-text svg (if folded "▸" "▾") 10 y fs (plist-get pal :fg))
     (switchboard--svg-text svg title 28 y title-size (plist-get pal :fg) :font-weight "bold")
-    (switchboard--svg-text svg (number-to-string count)
-                           (+ 28 (switchboard--text-width title title-size) 10) y
-                           fs (plist-get pal :dim))
+    (let ((x (+ 28 (switchboard--text-width title title-size) 10))
+          (n (number-to-string count)))
+      (switchboard--svg-text svg n x y fs (plist-get pal :dim))
+      (when (and summary (not (string-empty-p summary)))
+        (let ((x (+ x (switchboard--text-width n fs) 12)))
+          (switchboard--svg-text svg (switchboard--clip summary fs (- width x 8)) x y
+                                 fs (plist-get pal :dim)))))
     (switchboard--image svg)))
 
 (defun switchboard--banner (waiting width pal)
@@ -3115,13 +3131,15 @@ works, and the ages shown."
             (insert (propertize "\n  c starts a session.\n"
                                 'face '(:inherit shadow :height 2.0)))) ; full size
           (pcase-dolist (`(,key ,title . ,members) (switchboard--groups))
-            (insert (propertize (let ((folded (and (member key switchboard--folded) t))
-                                      (selected (equal key at-group)))
+            (insert (propertize (let* ((folded (and (member key switchboard--folded) t))
+                                       (selected (equal key at-group))
+                                       (summary (and folded (switchboard--fold-summary members))))
                                   (switchboard--cached
-                                   (list 'group title (length members) folded width selected)
+                                   (list 'group title (length members) folded width selected
+                                         summary)
                                    (lambda ()
                                      (switchboard--group-row title (length members) folded
-                                                             width pal selected))))
+                                                             width pal selected summary))))
                                 'switchboard-group key)
                     (switchboard--eol bg))
             (dolist (s members)
