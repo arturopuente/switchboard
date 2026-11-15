@@ -2911,7 +2911,7 @@ Only the nonzero ones; nil when none are."
 
 (defun switchboard--group-row (title count folded width pal &optional selected summary)
   "Image for a group's header; SELECTED when point is on it.
-SUMMARY, if any, follows the count: what a folded group hides."
+SUMMARY, if any, replaces the count: what a folded group hides."
   (let* ((fs (switchboard--font-size))
          (title-size (round (* 1.15 fs)))   ; a heading, a bit over the rows' text
          (h (round (* 2.0 fs)))
@@ -2924,13 +2924,13 @@ SUMMARY, if any, follows the count: what a folded group hides."
                      :stroke (switchboard--color 'window-divider) :stroke-width 1))
     (switchboard--svg-text svg (if folded "▸" "▾") 10 y fs (plist-get pal :fg))
     (switchboard--svg-text svg title 28 y title-size (plist-get pal :fg) :font-weight "bold")
-    (let ((x (+ 28 (switchboard--text-width title title-size) 10))
-          (n (number-to-string count)))
-      (switchboard--svg-text svg n x y fs (plist-get pal :dim))
-      (when (and summary (not (string-empty-p summary)))
-        (let ((x (+ x (switchboard--text-width n fs) 12)))
-          (switchboard--svg-text svg (switchboard--clip summary fs (- width x 8)) x y
-                                 fs (plist-get pal :dim)))))
+    ;; The summary adds up to the count, so it stands in for it.
+    (let ((x (+ 28 (switchboard--text-width title title-size) 10)))
+      (switchboard--svg-text svg (switchboard--clip (if (and summary (not (string-empty-p summary)))
+                                                        summary
+                                                      (number-to-string count))
+                                                    fs (- width x 8))
+                             x y fs (plist-get pal :dim)))
     (switchboard--image svg)))
 
 (defun switchboard--banner (waiting width pal)
