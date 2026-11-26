@@ -1679,5 +1679,37 @@ recorded in `switchboard-test--notified'."
     (should (equal (switchboard--fold-summary (mapcar mk '(paused))) "1 paused"))
     (should (equal (switchboard--fold-summary (mapcar mk '(ready stopped))) "2 active"))))
 
+(ert-deftest switchboard-test-selection-survives-point-on-a-newline ()
+  ;; Seen for real: the highlight jumped to the first session while you
+  ;; worked in another; point had landed on that row's newline.
+  (let* ((dir temporary-file-directory)
+         (mk (lambda (name)
+               (switchboard--session-create :id name :name name :harness 'claude
+                                            :root dir :dir dir :status 'working)))
+         (a (funcall mk "a")) (b (funcall mk "b"))
+         (switchboard--sessions (list a b))
+         (switchboard--folded nil)
+         (switchboard--filter nil)
+         (switchboard--recent nil))
+    (cl-letf (((symbol-function 'switchboard--cached) (lambda (key _draw) (format "%S" (car key))))
+              ((symbol-function 'switchboard--update-terminal-headers) #'ignore)
+              ((symbol-function 'switchboard--flush-images) #'ignore))
+      (unwind-protect
+          (with-current-buffer (get-buffer-create switchboard--buffer-name)
+            (switchboard-list-mode)
+            (switchboard--render)
+            (switchboard--select-row b)
+            (switchboard--render)
+            (should (eq switchboard--drawn-selection b))
+            (end-of-line)                ; b's newline
+            (switchboard--render)
+            (should (eq switchboard--drawn-selection b))
+            (should (eq (get-text-property (point) 'switchboard-session) b))
+            ;; Somewhere with no row at all: stay on b, not the top.
+            (goto-char (point-max))
+            (switchboard--render)
+            (should (eq switchboard--drawn-selection b)))
+        (kill-buffer switchboard--buffer-name)))))
+
 (provide 'switchboard-test)
 ;;; switchboard-test.el ends here

@@ -3102,13 +3102,23 @@ works, and the ages shown."
                          (default-font-width) 1)) ; see `switchboard--eol'
                (bg 'switchboard-sidebar)
                (visible (switchboard--visible))
-               (at (get-text-property (point) 'switchboard-session))
+               ;; Each row is one line, so read it at the line's start: point
+               ;; can end up on a row's newline, which has no properties.
+               (bol (line-beginning-position))
+               (at (get-text-property bol 'switchboard-session))
                ;; Point can rest on a group's header, to fold or unfold it.
-               (at-group (and (not at) (get-text-property (point) 'switchboard-group)))
-               (at-closed (and (not at) (get-text-property (point) 'switchboard-recent)))
+               (at-group (and (not at) (get-text-property bol 'switchboard-group)))
+               (at-closed (and (not at) (get-text-property bol 'switchboard-recent)))
+               (listed (append visible (switchboard--listed-helpers visible)))
                (selected (cond ((or at-group at-closed) nil)
-                               ((memq at visible) at)
-                               ((memq at (switchboard--listed-helpers visible)) at)
+                               ((memq at listed) at)
+                               ;; Point lost its row: stay where the list was,
+                               ;; or on what's shown, before falling back to the top.
+                               ((car (memq switchboard--drawn-selection listed)))
+                               ((car (memq (buffer-local-value
+                                            'switchboard--session
+                                            (window-buffer (switchboard--main-window)))
+                                           listed)))
                                (t (car visible))))
                (focused (and win (eq win (selected-window))))
                (waiting (cl-remove-if-not (lambda (s) (eq (switchboard-session-status s) 'waiting))
@@ -3234,9 +3244,10 @@ They carry no `switchboard-session', so moving by rows passes over them."
 
 (defun switchboard--row-key ()
   "The session, group key or closed session's entry of the row at point."
-  (or (get-text-property (point) 'switchboard-session)
-      (get-text-property (point) 'switchboard-group)
-      (get-text-property (point) 'switchboard-recent)))
+  (let ((bol (line-beginning-position)))
+    (or (get-text-property bol 'switchboard-session)
+        (get-text-property bol 'switchboard-group)
+        (get-text-property bol 'switchboard-recent))))
 
 (defun switchboard--follow-point ()
   "Redraw when point lands on a different row, to move the highlight."
