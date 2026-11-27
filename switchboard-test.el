@@ -1143,6 +1143,60 @@ recorded in `switchboard-test--notified'."
       ;; Under its parent, not in a group of its own.
       (should-not (memq h (switchboard--visible))))))
 
+(ert-deftest switchboard-test-sb-run-starts-a-helper-in-another-project ()
+  (switchboard-test--with-helpers s
+    (let* ((other (file-name-as-directory (make-temp-file "switchboard-test-ios" t)))
+           (name (file-name-nondirectory (directory-file-name other))))
+      (unwind-protect
+          (progn
+            ;; By its folder.
+            (should (= (car (switchboard-test--sb s "run" "--project" other "--name" "a" "go")) 0))
+            (let ((a (switchboard-test--helper "a")))
+              (should (equal (switchboard-session-root a) other))
+              (should (equal (switchboard-session-dir a) other))
+              (should (eq (switchboard--parent a) s))
+              (should (equal (switchboard--helper-elsewhere a) name))
+              (should (string-match-p (concat " in " name) (cdr (switchboard-test--sb s "ls"))))
+              ;; A session of that project's: in its group, not under s, and
+              ;; it stays open after it reports.
+              (should (assoc name (switchboard--groups)))
+              (should-not (memq a (switchboard--nested-helpers s)))
+              (should (switchboard-session-keep a)))
+            ;; By its name, once Switchboard knows it.
+            (cl-letf (((symbol-function 'project-known-project-roots) (lambda () (list other))))
+              (should (string-match-p name (cdr (switchboard-test--sb s "projects"))))
+              (should (= (car (switchboard-test--sb s "run" "--project" name "--name" "b" "go")) 0))
+              (should (equal (switchboard-session-root (switchboard-test--helper "b")) other)))
+            ;; And closed like any other helper.
+            (should (= (car (switchboard-test--sb s "stop" "a")) 0))
+            (should-not (switchboard-test--helper "a"))
+            ;; One in your own project says nothing of it.
+            (switchboard-test--sb s "run" "--name" "c" "go")
+            (should-not (switchboard--helper-elsewhere (switchboard-test--helper "c"))))
+        (delete-directory other t)))))
+
+(ert-deftest switchboard-test-a-helper-elsewhere-outlives-its-parent ()
+  (switchboard-test--with-helpers s
+    (let ((other (file-name-as-directory (make-temp-file "switchboard-test-ios" t))))
+      (unwind-protect
+          (progn
+            (switchboard-test--sb s "run" "--project" other "--name" "away" "go")
+            (switchboard-test--sb s "run" "--name" "near" "go")
+            (switchboard--stop-helpers s)
+            (should-not (switchboard-test--helper "near"))
+            (let ((away (switchboard-test--helper "away")))
+              (should away)
+              (should-not (switchboard--helper-p away))))
+        (delete-directory other t)))))
+
+(ert-deftest switchboard-test-sb-run-refuses-unknown-projects ()
+  (switchboard-test--with-helpers s
+    (cl-letf (((symbol-function 'project-known-project-roots) #'ignore))
+      (should (= (car (switchboard-test--sb s "run" "--project" "nowhere-at-all" "go")) 1))
+      (should (= (car (switchboard-test--sb s "run" "--project" "/no/such/folder" "go")) 1))
+      (should (= (car (switchboard-test--sb s "run" "--project" "" "go")) 1))
+      (should-not (cdr switchboard--sessions)))))
+
 (ert-deftest switchboard-test-sb-defaults-to-the-callers-agent ()
   (switchboard-test--with-helpers s
     (setf (switchboard-session-harness s) 'pi)

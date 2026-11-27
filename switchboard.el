@@ -355,7 +355,7 @@ With terminal-notifier, clicking it brings Emacs back on S; osascript
 can only post it."
   ;; A helper finishing is its parent's news, not yours.
   (when (and (memq status switchboard-notify)
-             (not (and (switchboard--helper-p s) (memq status '(ready exited)))))
+             (not (and (switchboard--nested-p s) (memq status '(ready exited)))))
     (unless (and (switchboard--watching-p s) (eq (frame-focus-state) t))
       (let ((title (switchboard--title s))
             (subtitle (pcase status
@@ -1303,7 +1303,7 @@ Return non-nil if any were."
     pruned))
 
 (defun switchboard--finish-turn (s status)
-  (setf (switchboard-session-unread s) (and (not (switchboard--helper-p s))
+  (setf (switchboard-session-unread s) (and (not (switchboard--nested-p s))
                                             (not (switchboard--watching-p s))))
   (switchboard--set s status))
 
@@ -1611,7 +1611,7 @@ and no SubagentStop follows."
   (with-temp-file switchboard-save-file
     (let ((print-length nil) (print-level nil))
       (prin1 (mapcar #'switchboard--plist
-                     (cl-remove-if #'switchboard--helper-p switchboard--sessions))
+                     (cl-remove-if #'switchboard--nested-p switchboard--sessions))
              (current-buffer)))))
 
 (defun switchboard--plist (s)
@@ -1711,6 +1711,20 @@ Pasting into it submits whatever you were in the middle of typing.")
 
 (defun switchboard--helper-p (s) (and (switchboard-session-parent s) t))
 
+(defun switchboard--helper-elsewhere (h)
+  "The name of H's project, if it isn't its parent's."
+  (when-let* ((parent (switchboard--parent h))
+              ((not (equal (file-name-as-directory (expand-file-name (switchboard-session-root h)))
+                           (file-name-as-directory
+                            (expand-file-name (switchboard-session-root parent)))))))
+    (switchboard--project h)))
+
+(defun switchboard--nested-p (s)
+  "Non-nil if S is drawn under its parent: a helper in its parent's project.
+One started in another project is a session of that project's, listed
+in its group, though its parent can still steer it with sb."
+  (and (switchboard--helper-p s) (not (switchboard--helper-elsewhere s))))
+
 (defun switchboard--parent (s)
   (and (switchboard-session-parent s) (switchboard--find (switchboard-session-parent s))))
 
@@ -1723,6 +1737,15 @@ Pasting into it submits whatever you were in the middle of typing.")
 (defun switchboard--descendants (s)
   "S's helpers, each followed by its own."
   (mapcan (lambda (h) (cons h (switchboard--descendants h))) (switchboard--helpers s)))
+
+(defun switchboard--nested-helpers (s)
+  "The helpers drawn under S: those in its project."
+  (cl-remove-if-not #'switchboard--nested-p (switchboard--helpers s)))
+
+(defun switchboard--nested-descendants (s)
+  "What's drawn under S: its nested helpers, each followed by its own."
+  (mapcan (lambda (h) (cons h (switchboard--nested-descendants h)))
+          (switchboard--nested-helpers s)))
 
 (defun switchboard--tree-root (s)
   (let ((parent (switchboard--parent s)))
@@ -1743,13 +1766,13 @@ take it somewhere else, and it shouldn't be cleaned up under you."
 
 (defun switchboard--helper-needing-you (s)
   "The first of S's helpers waiting on a prompt to you."
-  (cl-find 'waiting (switchboard--descendants s) :key #'switchboard-session-status))
+  (cl-find 'waiting (switchboard--nested-descendants s) :key #'switchboard-session-status))
 
 (defun switchboard--helpers-key (s)
   "What S's row shows of its helpers, for a cache key: they're sessions of
 their own, so a copy of S doesn't change when they do."
   (mapcar (lambda (h) (list (switchboard-session-status h) (switchboard-session-detail h)))
-          (switchboard--descendants s)))
+          (switchboard--nested-descendants s)))
 
 (defun switchboard--bar-agents (s)
   "S's helpers and subagents as subagents, in the order the bar draws them."
@@ -1760,14 +1783,14 @@ their own, so a copy of S doesn't change when they do."
                       :status (cond ((eq (switchboard-session-status h) 'waiting) 'waiting)
                                     ((switchboard--helper-finished-p h) 'done)
                                     (t 'running))))
-                   (switchboard--descendants s))
+                   (switchboard--nested-descendants s))
            (copy-sequence (switchboard-session-agents s)))
    #'< :key (lambda (a) (pcase (switchboard-agent-status a)
                           ('waiting 0) ('running 1) (_ 2)))))
 
 (defun switchboard--listed-helpers (sessions)
   "The helpers with a line of their own under SESSIONS."
-  (mapcan (lambda (s) (and (switchboard--agents-expanded-p s) (switchboard--descendants s)))
+  (mapcan (lambda (s) (and (switchboard--agents-expanded-p s) (switchboard--nested-descendants s)))
           (copy-sequence sessions)))
 
 ;;;; Telling the parent
@@ -1903,8 +1926,14 @@ Return what became of its worktree, as a sentence, or nil if it had none."
                   (if dirty "uncommitted changes" "unmerged commits")))))))
 
 (defun switchboard--stop-helpers (s)
-  "S is going away, and its helpers go with it."
-  (mapc #'switchboard--discard-helper (switchboard--helpers s)))
+  "S is going away, and its helpers go with it.  Those in other projects
+stay, as sessions of their own."
+  (dolist (h (switchboard--helpers s))
+    (if (switchboard--nested-p h)
+        (switchboard--discard-helper h)
+      (setf (switchboard-session-parent h) nil
+            (switchboard-session-keep h) nil
+            (switchboard-session-pending h) nil))))
 
 (defun switchboard--prune-helpers ()
   "Clean up helpers whose parent got their result a while ago.
@@ -1979,10 +2008,11 @@ waiting on you.  If it changes after that, you answered."
      (format " You are a helper named %s, started by another agent. When you are done, give it your result with `sb report \"...\"`."
              (switchboard--title s)))))
 
-(defun switchboard--helper-start (caller harness name task worktree keep)
-  "Start helper NAME of CALLER, running HARNESS on TASK.  Return the new session."
-  (let* ((root (switchboard-session-root caller))
-         (work (switchboard--work-dir caller))
+(defun switchboard--helper-start (caller harness name task worktree keep &optional project)
+  "Start helper NAME of CALLER, running HARNESS on TASK.  Return the new session.
+It works in CALLER's folder, or in PROJECT's main checkout if that's given."
+  (let* ((root (or project (switchboard-session-root caller)))
+         (work (or project (switchboard--work-dir caller)))
          (handle (format "%s-%04x" name (random #xffff)))
          (place (if worktree
                     (switchboard--add-worktree root handle
@@ -2000,6 +2030,46 @@ waiting on you.  If it changes after that, you answered."
     h))
 
 ;;;; The sb command
+
+(defun switchboard--known-projects ()
+  "Roots of the projects Switchboard has sessions in, then the other known ones."
+  (require 'project)
+  (delete-dups
+   (mapcar (lambda (d) (file-name-as-directory (expand-file-name d)))
+           (append (mapcar #'switchboard-session-root switchboard--sessions)
+                   (and (fboundp 'projectile-relevant-known-projects)
+                        (projectile-relevant-known-projects))
+                   (project-known-project-roots)))))
+
+(defun switchboard--sb-project (caller spec)
+  "The root of the project SPEC names, for CALLER's `sb run --project'.
+SPEC is a folder, relative to CALLER's, or the folder name of a known project."
+  (when (string-blank-p spec) (user-error "--project needs a folder or a project's name"))
+  (let* ((path-p (string-match-p "\\`[/~.]" spec))
+         (dir (if path-p
+                  (expand-file-name spec (switchboard--work-dir caller))
+                (let ((matches (cl-remove-if-not
+                                (lambda (r) (equal (file-name-nondirectory
+                                                    (directory-file-name r))
+                                                   spec))
+                                (switchboard--known-projects))))
+                  (when (cdr matches)
+                    (user-error "More than one project is called %s; give its folder: %s"
+                                spec (mapconcat #'abbreviate-file-name matches ", ")))
+                  (or (car matches)
+                      (user-error "No project called %s; give its folder, or see: sb projects"
+                                  spec))))))
+    (unless (file-directory-p dir)
+      (user-error "No such folder: %s" (abbreviate-file-name dir)))
+    (file-name-as-directory
+     (expand-file-name (or (switchboard--git dir "rev-parse" "--show-toplevel") dir)))))
+
+(defun switchboard--sb-projects (caller)
+  (let ((own (file-name-as-directory (expand-file-name (switchboard-session-root caller)))))
+    (mapconcat (lambda (r)
+                 (format "%s  %s%s" (file-name-nondirectory (directory-file-name r))
+                         (abbreviate-file-name r) (if (equal r own) "  (yours)" "")))
+               (switchboard--known-projects) "\n")))
 
 (defun switchboard--sb-options (args flags)
   "Split ARGS into (OPTIONS . REST).  FLAGS lists the ones that take no value;
@@ -2024,14 +2094,20 @@ any other --option takes the next argument."
   (format "%s  %s  %s  %s  %s"
           (switchboard--title h) (switchboard-session-harness h)
           (switchboard--label h) (switchboard--age h)
-          (if (switchboard-session-worktree h)
-              (format "worktree on %s%s" (switchboard-session-branch h)
-                      (if (switchboard-session-held h) " (unmerged)" ""))
-            "shared folder")))
+          (concat
+           (if (switchboard-session-worktree h)
+               (format "worktree on %s%s" (switchboard-session-branch h)
+                       (if (switchboard-session-held h) " (unmerged)" ""))
+             "shared folder")
+           (if-let* ((elsewhere (switchboard--helper-elsewhere h)))
+               (format " in %s" elsewhere)
+             ""))))
 
 (defun switchboard--sb-run (caller args)
   (pcase-let* ((`(,options . ,rest) (switchboard--sb-options args '("--worktree" "--keep")))
                (task (car rest))
+               (project (when-let* ((spec (alist-get "--project" options nil nil #'equal)))
+                          (switchboard--sb-project caller spec)))
                (agent (or (alist-get "--agent" options nil nil #'equal)
                           (symbol-name (switchboard-session-harness caller))))
                (harness (or (car (member (intern agent) '(claude codex pi)))
@@ -2057,18 +2133,29 @@ any other --option takes the next argument."
     (let* ((worktree (alist-get "--worktree" options nil nil #'equal))
            (dirty (and worktree
                        (not (string-empty-p
-                             (or (switchboard--git (switchboard--work-dir caller)
+                             (or (switchboard--git (or project (switchboard--work-dir caller))
                                                    "status" "--porcelain")
                                  "")))))
-           (h (switchboard--helper-start caller harness name task worktree
-                                         (alist-get "--keep" options nil nil #'equal))))
+           ;; In another project it's a session of that project's, so it
+           ;; stays until someone closes it.
+           (keep (or (alist-get "--keep" options nil nil #'equal)
+                     (and project (not (equal project (file-name-as-directory
+                                                       (expand-file-name
+                                                        (switchboard-session-root caller))))))))
+           (h (switchboard--helper-start caller harness name task worktree keep project)))
       (concat (format "Started %s (%s) in %s" name harness
                       (abbreviate-file-name (switchboard-session-dir h)))
               (if worktree (format " on branch %s." (switchboard-session-branch h)) ".")
               (if dirty
-                  "\nYour folder has uncommitted changes this helper can't see. Commit them and start it again if it needs them."
+                  (if project
+                      "\nThat project has uncommitted changes this helper can't see."
+                    "\nYour folder has uncommitted changes this helper can't see. Commit them and start it again if it needs them.")
                 "")
-              "\nIts result will be typed into your session when it finishes."))))
+              "\nIts result will be typed into your session when it finishes."
+              (if (switchboard--helper-elsewhere h)
+                  (format "\nIt's listed with %s's sessions and stays open after that; close it with: sb stop %s"
+                          (switchboard--project h) name)
+                "")))))
 
 (defun switchboard--sb-wait (caller name)
   "Return (CODE . TEXT): 3 while CALLER's helper NAME is still going."
@@ -2115,6 +2202,7 @@ any other --option takes the next argument."
   "Run `sb COMMAND ARGS' for session CALLER.  Return TEXT, or (CODE . TEXT)."
   (pcase command
     ("run" (switchboard--sb-run caller args))
+    ("projects" (switchboard--sb-projects caller))
     ("ls" (if-let* ((helpers (switchboard--helpers caller)))
               (mapconcat #'switchboard--sb-describe helpers "\n")
             "You have no helpers."))
@@ -2315,7 +2403,7 @@ merged, \" | \" and MERGED too."
   "Return ((KEY TITLE . SESSIONS) ...) in display order."
   (let ((sessions (cl-remove-if-not #'switchboard--matches-p
                                     ;; Helpers are drawn under their parents.
-                                    (cl-remove-if #'switchboard--helper-p switchboard--sessions))))
+                                    (cl-remove-if #'switchboard--nested-p switchboard--sessions))))
     (if (eq switchboard--group 'status)
         (cl-loop for key in switchboard--status-order
                  for members = (cl-remove-if-not (lambda (s) (eq (switchboard--status-key s) key))
@@ -2613,7 +2701,7 @@ pixel short of the edge, and end with this."
 terminal or a helper's is on screen, or one of them needs you.  Otherwise
 its row has a bar.  Not point's row: rows would change height as you moved
 through them."
-  (let ((helpers (switchboard--descendants s)))
+  (let ((helpers (switchboard--nested-descendants s)))
     (and (or (switchboard-session-agents s) helpers)
          (or (switchboard--on-screen-p s)
              (cl-some #'switchboard--on-screen-p helpers)
@@ -2773,7 +2861,7 @@ has focus; another session on screen (in a split) only gets an outline."
          (l1 (round (* 1.6 fs)))
          (l2 (if switchboard-compact 0 (round (* 1.45 fs))))
          ;; Subagents without a line each get a bar along the bottom.
-         (bar (and (or (switchboard-session-agents s) (switchboard--helpers s))
+         (bar (and (or (switchboard-session-agents s) (switchboard--nested-helpers s))
                    (not (switchboard--agents-expanded-p s))))
          (bar-h (if bar (round (* 0.8 fs)) 0))
          (h (+ l1 l2 bar-h (if switchboard-compact 2 6)))
@@ -3207,7 +3295,7 @@ works, and the ages shown."
   "Insert a line for each of S's helpers, DEPTH steps in, and for theirs.
 Unlike a subagent's, a helper's line is a session's: moving by rows lands
 on it, and the keys for a session work on it."
-  (let* ((helpers (switchboard--helpers s))
+  (let* ((helpers (switchboard--nested-helpers s))
          (final (car (last helpers))))
     (dolist (h helpers)
       (let ((last (and (eq h final) (null (switchboard-session-agents s))))
@@ -3770,7 +3858,7 @@ to remove that and its branch too; otherwise they're kept, for
       (switchboard--clear-notification s)
       (switchboard--stop-helpers s)
       (setq switchboard--sessions (delq s switchboard--sessions))
-      (unless (switchboard--helper-p s)
+      (unless (switchboard--nested-p s)
         (switchboard--remember-closed s))
       (switchboard--save-soon)
       (switchboard--render)

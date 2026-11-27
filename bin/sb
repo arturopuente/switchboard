@@ -9,10 +9,12 @@ manual() {
 sb starts other coding agents as helpers, each in its own terminal, listed
 under you in the user's sidebar.
 
-  sb run [--worktree] [--agent claude|codex|pi] [--name NAME] [--keep] "task"
+  sb run [--worktree] [--agent claude|codex|pi] [--name NAME] [--keep]
+         [--project DIR|NAME] "task"
       Start a helper and return right away. It runs the same agent as you
       unless you pass --agent.
   sb ls                      List your helpers.
+  sb projects                List the projects --project can name.
   sb read NAME [--lines N]   Show the end of a helper's terminal (default 50).
   sb send NAME "text"        Type a message into a helper.
   sb wait NAME [--timeout S] Block until it finishes (default 100 seconds).
@@ -28,6 +30,14 @@ Where it runs:
   work: commit first if it needs that. Merge its branch when it finishes.
   Without --worktree it shares your folder and sees your current files. Use
   that for read-only work such as reviews and research.
+
+  --project starts the helper in another project instead of yours, such as
+  the other app that shares your API: give its folder, or its name from
+  sb projects. --worktree then branches from that project's last commit, and
+  without it the helper works in that project's own checkout. Tell it what
+  changed on your side; it can't see your folder unless you give the path.
+  It's listed with that project's sessions, you still steer it with sb, and
+  it stays open after it reports, until you or the user close it (sb stop).
 
 Getting results:
   You do not need to wait. When a helper finishes and you are idle, its result
@@ -52,7 +62,7 @@ EOF
 
 case "$1" in
   --skill) manual; exit 0 ;;
-  ""|-h|--help) manual | sed -n '4,15p'; exit 0 ;;
+  ""|-h|--help) manual | sed -n '4,17p'; exit 0 ;;
 esac
 
 if [ -z "$SWITCHBOARD_ID" ] || [ -z "$SWITCHBOARD_SB_DIR" ]; then
