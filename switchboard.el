@@ -3174,6 +3174,7 @@ works, and the ages shown."
 
 (defun switchboard--render ()
   (switchboard--prune-agents)
+  (with-demoted-errors "Switchboard menu bar: %S" (switchboard--menubar-update))
   (setq switchboard--render-timer nil
         switchboard--drawn-clock (switchboard--clock))
   (let ((pal (switchboard--palette)))
@@ -4202,6 +4203,187 @@ since `defvar-keymap' and `defface' keep existing values."
                                    (key-description (car (last keys))))
                          (key-description (car keys)))
                        desc))))))
+
+
+;;; Menu bar
+;;
+;; `switchboard-menubar-mode' shows how many sessions need you, errored,
+;; work and finished in the macOS menu bar, for when Emacs is behind other
+;; windows. A small Swift app draws it. Emacs builds it with swiftc the
+;; first time, runs it as a subprocess and writes it a JSON snapshot per
+;; line on each change; it writes back what you click. It exits with Emacs,
+;; so the menu bar never shows the state of an Emacs that's gone.
+
+(defconst switchboard--menubar-source
+  (expand-file-name "bin/switchboard-menubar.swift" (file-name-directory switchboard--hook-script))
+  "The menu bar app's source, built on first use.")
+
+(defcustom switchboard-menubar-program
+  (expand-file-name (locate-user-emacs-file "switchboard/switchboard-menubar"))
+  "Where the menu bar app is built to."
+  :type 'file)
+
+(defvar switchboard-menubar-mode)      ; a minor mode below
+(defvar switchboard--menubar-proc nil "The running menu bar app.")
+(defvar switchboard--menubar-sent nil "The last snapshot sent to it.")
+(defvar switchboard--menubar-looked (make-hash-table :test 'equal)
+  "Session id to when you last had it in front of you.")
+
+(defun switchboard--menubar-seen-p (s)
+  "Non-nil if you've looked at S since it last changed status.
+Looking means having it in the selected window of a focused frame."
+  (let ((id (switchboard-session-id s)))
+    (when (and (switchboard--watching-p s) (eq (frame-focus-state) t))
+      (puthash id (float-time) switchboard--menubar-looked))
+    (>= (gethash id switchboard--menubar-looked 0) (switchboard-session-changed s))))
+
+(defun switchboard--menubar-ordered ()
+  "Every session as (S . DEPTH), in list order: helpers under their parent."
+  (let ((switchboard--filter nil)
+        (switchboard--group 'project))
+    (cl-loop for (_key _title . members) in (switchboard--groups)
+             append (cl-loop for s in members
+                             append (cons (cons s 0)
+                                          (mapcar (lambda (h) (cons h (switchboard--helper-depth h)))
+                                                  (switchboard--nested-descendants s)))))))
+
+(defun switchboard--menubar-snapshot ()
+  "What the menu bar shows, as a plist for `json-serialize'.
+Counts: sessions that need you and that errored, helpers included, as
+in notifications; and those working or finished and unread, helpers not:
+a parent already shows its helpers' work. PULSE is non-nil while one
+that needs you hasn't been looked at since."
+  (let ((waiting 0) (errors 0) (working 0) (unread 0) pulse)
+    (dolist (s switchboard--sessions)
+      (let ((top (not (switchboard--nested-p s))))
+        (pcase (switchboard-session-status s)
+          ('waiting (cl-incf waiting)
+                    (unless (switchboard--menubar-seen-p s) (setq pulse t)))
+          ('error (cl-incf errors)))
+        (when top
+          ;; Not the shown status: a parent whose helper needs you still works.
+          (pcase (switchboard-session-status s)
+            ((or 'working 'agents) (cl-incf working))
+            ('ready (when (switchboard-session-unread s) (cl-incf unread)))))))
+    (list :counts (list :waiting waiting :error errors :working working :unread unread)
+          :pulse (if pulse t :false)
+          :sessions
+          (vconcat
+           (mapcar (pcase-lambda (`(,s . ,depth))
+                     (list :id (switchboard-session-id s)
+                           :title (switchboard--title s)
+                           :project (switchboard--project s)
+                           :key (symbol-name (switchboard--status-key s))
+                           :label (switchboard--label s)
+                           :detail (or (switchboard-session-detail s) "")
+                           :since (switchboard-session-changed s)
+                           :depth depth))
+                   (switchboard--menubar-ordered))))))
+
+(defun switchboard--menubar-update ()
+  "Send the menu bar app a snapshot, if it's running and anything changed."
+  (when (process-live-p switchboard--menubar-proc)
+    (let ((json (json-serialize (switchboard--menubar-snapshot))))
+      (unless (equal json switchboard--menubar-sent)
+        (setq switchboard--menubar-sent json)
+        (process-send-string switchboard--menubar-proc (concat json "\n"))))))
+
+(defun switchboard--menubar-focus-changed ()
+  "Recount once Emacs comes forward: what you're looking at is seen now."
+  (when (process-live-p switchboard--menubar-proc)
+    (switchboard--schedule-render)))
+
+(defun switchboard--menubar-raise ()
+  (select-frame-set-input-focus (window-frame (switchboard--main-window))))
+
+(defun switchboard--menubar-command (line)
+  "Do what the menu bar app asks for in LINE: what you clicked."
+  (pcase (split-string line " ")
+    (`("open" ,id) (switchboard--notification-clicked id))
+    ('("list") (switchboard--menubar-raise) (switchboard))
+    ('("next") (switchboard--menubar-raise) (switchboard-next-attention))
+    ('("clear") (switchboard-clear-notifications))
+    ('("off") (switchboard-menubar-mode -1))))
+
+(defun switchboard--menubar-filter (proc output)
+  (let ((pending (concat (process-get proc 'pending) output)))
+    (while (string-match "\n" pending)
+      (let ((line (substring pending 0 (match-beginning 0))))
+        (setq pending (substring pending (match-end 0)))
+        (with-demoted-errors "Switchboard menu bar: %S"
+          (switchboard--menubar-command line))))
+    (process-put proc 'pending pending)))
+
+(defun switchboard--menubar-sentinel (proc event)
+  (unless (process-live-p proc)
+    (when (eq proc switchboard--menubar-proc)
+      (setq switchboard--menubar-proc nil)
+      (when switchboard-menubar-mode
+        (message "Switchboard: the menu bar app stopped (%s); %s restarts it"
+                 (string-trim event) "M-x switchboard-menubar-mode")))))
+
+(defun switchboard--menubar-start ()
+  "Run the menu bar app, and send it the current state."
+  (setq switchboard--menubar-sent nil
+        switchboard--menubar-proc
+        (make-process :name "switchboard-menubar"
+                      :command (list switchboard-menubar-program)
+                      :connection-type 'pipe
+                      :noquery t
+                      :filter #'switchboard--menubar-filter
+                      :sentinel #'switchboard--menubar-sentinel
+                      :stderr (get-buffer-create " *switchboard-menubar-stderr*")))
+  (switchboard--menubar-update))
+
+(defun switchboard--menubar-build (then)
+  "Build the menu bar app with swiftc, then call THEN."
+  (let ((swiftc (executable-find "swiftc"))
+        (out switchboard-menubar-program))
+    (if (not swiftc)
+        (progn (switchboard-menubar-mode -1)
+               (user-error "The menu bar needs swiftc: run xcode-select --install"))
+      (make-directory (file-name-directory out) t)
+      (message "Switchboard: building the menu bar app...")
+      (let ((buf (get-buffer-create "*switchboard-menubar-build*")))
+        (with-current-buffer buf (erase-buffer))
+        (make-process
+         :name "switchboard-menubar-build" :buffer buf :noquery t
+         ;; Build beside it and rename, so a failed build keeps the old one.
+         :command (list swiftc "-O" "-o" (concat out ".new") switchboard--menubar-source)
+         :sentinel (lambda (proc _event)
+                     (unless (process-live-p proc)
+                       (if (and (zerop (process-exit-status proc)) (file-exists-p (concat out ".new")))
+                           (progn (rename-file (concat out ".new") out t)
+                                  (message "Switchboard: built the menu bar app")
+                                  (when switchboard-menubar-mode (funcall then)))
+                         (switchboard-menubar-mode -1)
+                         (message "Switchboard: building the menu bar app failed; see %s"
+                                  (buffer-name buf))))))))))
+
+;;;###autoload
+(define-minor-mode switchboard-menubar-mode
+  "Show the sessions' status in the macOS menu bar.
+The icon counts sessions that need you, that errored, that are working
+and that finished with news, and its menu lists them all; pick one to
+go to it. It's built with swiftc the first time, and again after
+Switchboard updates it."
+  :global t
+  :group 'switchboard
+  (cond
+   ((not switchboard-menubar-mode)
+    (remove-function after-focus-change-function #'switchboard--menubar-focus-changed)
+    (when (process-live-p switchboard--menubar-proc)
+      (delete-process switchboard--menubar-proc))
+    (setq switchboard--menubar-proc nil))
+   ((not (eq system-type 'darwin))
+    (setq switchboard-menubar-mode nil)
+    (user-error "The menu bar icon is only for macOS"))
+   (t
+    (add-function :after after-focus-change-function #'switchboard--menubar-focus-changed)
+    (unless (process-live-p switchboard--menubar-proc)
+      (if (file-newer-than-file-p switchboard--menubar-source switchboard-menubar-program)
+          (switchboard--menubar-build #'switchboard--menubar-start)
+        (switchboard--menubar-start))))))
 
 (provide 'switchboard)
 ;;; switchboard.el ends here
