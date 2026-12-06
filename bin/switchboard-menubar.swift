@@ -35,26 +35,32 @@ struct Snapshot: Decodable {
     let sessions: [Session]
 }
 
-// The list's colors (switchboard.el's faces), for a light and a dark menu bar.
+// The list's colors (switchboard.el's faces), for a light and a dark
+// background. In the menu they follow its appearance as it's drawn.
 func statusColor(_ key: String) -> NSColor {
+    NSColor(name: nil) { appearance in
+        statusColor(key, dark: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+    }
+}
+
+func statusColor(_ key: String, dark isDark: Bool) -> NSColor {
     let pairs: [String: (UInt32, UInt32)] = [
         "working": (0x0031a9, 0x2fafff), "agents": (0x0031a9, 0x2fafff),
         "waiting": (0x721045, 0xfeacd0), "error": (0xa60000, 0xff5f59),
         "stopped": (0x6f5500, 0xd0bc00), "ready": (0x006800, 0x44bc44),
         "unread": (0x006800, 0x44bc44), "merged": (0x7340c4, 0xb69cf7),
     ]
-    guard let (light, dark) = pairs[key] else { return .tertiaryLabelColor }
+    guard let (light, dark) = pairs[key] else {
+        return isDark ? NSColor(white: 1, alpha: 0.5) : NSColor(white: 0, alpha: 0.4)
+    }
     func rgb(_ v: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
                 blue: CGFloat(v & 0xff) / 255, alpha: 1)
     }
-    return NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light)
-    }
+    return rgb(isDark ? dark : light)
 }
 
-// A filled circle. The color is resolved when it's drawn, so it follows the
-// menu bar's appearance.
+// A filled circle.
 func dot(_ color: NSColor, size: CGFloat = 8) -> NSImage {
     NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
         color.setFill()
@@ -90,10 +96,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var pulseTimer: Timer?
     var dim = false
     var pending = Data()
+    var appearanceWatch: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.delegate = self
         item.menu = menu
+        // The menu bar is dark or light by the wallpaper behind it, not by
+        // the system setting: redraw when it changes.
+        appearanceWatch = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.drawButton() }
+        }
         drawButton()
         readStdin()
     }
@@ -132,32 +144,42 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         drawButton()
     }
 
-    // Option 1: a dot and a count for each status that has any, in the
-    // order that matters; a single grey dot when nothing does.
+    // A dot and a count for each status that has any, in the order that
+    // matters; a single dot when nothing does. Colors are picked for the
+    // menu bar's appearance here: the app's own can differ from it.
     func drawButton() {
         guard let button = item.button else { return }
         let font = NSFont.menuBarFont(ofSize: 0)
-        let title = NSMutableAttributedString()
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .medium),
-        ]
         var parts: [(String, Int)] = []
         if let c = snapshot?.counts {
             parts = [("waiting", c.waiting), ("error", c.error), ("working", c.working),
                      ("unread", c.unread)].filter { $0.1 > 0 }
         }
+        button.toolTip = parts.isEmpty ? "Switchboard: nothing going on" : "Switchboard"
         if parts.isEmpty {
-            title.append(attachment(dot(.tertiaryLabelColor), font: font))
+            // A template image: macOS tints it to suit the menu bar.
+            let idle = dot(.black)
+            idle.isTemplate = true
+            button.attributedTitle = NSAttributedString()
+            button.image = idle
+            button.imagePosition = .imageOnly
+            return
         }
+        button.image = nil
+        let isDark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let title = NSMutableAttributedString()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .medium),
+            .foregroundColor: isDark ? NSColor(white: 1, alpha: 0.9) : NSColor(white: 0, alpha: 0.85),
+        ]
         for (i, (key, n)) in parts.enumerated() {
             if i > 0 { title.append(NSAttributedString(string: "  ", attributes: attrs)) }
-            var color = statusColor(key)
+            var color = statusColor(key, dark: isDark)
             if key == "waiting" && dim { color = color.withAlphaComponent(0.3) }
             title.append(attachment(dot(color), font: font))
             title.append(NSAttributedString(string: " \(n)", attributes: attrs))
         }
         button.attributedTitle = title
-        button.toolTip = parts.isEmpty ? "Switchboard: nothing going on" : "Switchboard"
     }
 
     // The menu is rebuilt each time it opens, so the ages are current.
