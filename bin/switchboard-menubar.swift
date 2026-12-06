@@ -31,7 +31,6 @@ struct Session: Decodable {
 
 struct Snapshot: Decodable {
     let counts: Counts
-    let pulse: Bool
     let sessions: [Session]
 }
 
@@ -93,8 +92,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     var snapshot: Snapshot?
-    var pulseTimer: Timer?
-    var dim = false
     var pending = Data()
     var appearanceWatch: NSKeyValueObservation?
 
@@ -130,17 +127,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func update(_ s: Snapshot) {
         snapshot = s
-        if s.pulse && pulseTimer == nil {
-            pulseTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                self.dim.toggle()
-                self.drawButton()
-            }
-        } else if !s.pulse {
-            pulseTimer?.invalidate()
-            pulseTimer = nil
-            dim = false
-        }
         drawButton()
     }
 
@@ -174,9 +160,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ]
         for (i, (key, n)) in parts.enumerated() {
             if i > 0 { title.append(NSAttributedString(string: "  ", attributes: attrs)) }
-            var color = statusColor(key, dark: isDark)
-            if key == "waiting" && dim { color = color.withAlphaComponent(0.3) }
-            title.append(attachment(dot(color), font: font))
+            title.append(attachment(dot(statusColor(key, dark: isDark)), font: font))
             title.append(NSAttributedString(string: " \(n)", attributes: attrs))
         }
         button.attributedTitle = title

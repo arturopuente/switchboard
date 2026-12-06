@@ -4226,17 +4226,6 @@ since `defvar-keymap' and `defface' keep existing values."
 (defvar switchboard-menubar-mode)      ; a minor mode below
 (defvar switchboard--menubar-proc nil "The running menu bar app.")
 (defvar switchboard--menubar-sent nil "The last snapshot sent to it.")
-(defvar switchboard--menubar-looked (make-hash-table :test 'equal)
-  "Session id to when you last had it in front of you.")
-
-(defun switchboard--menubar-seen-p (s)
-  "Non-nil if you've looked at S since it last changed status.
-Looking means having it in the selected window of a focused frame."
-  (let ((id (switchboard-session-id s)))
-    (when (and (switchboard--watching-p s) (eq (frame-focus-state) t))
-      (puthash id (float-time) switchboard--menubar-looked))
-    (>= (gethash id switchboard--menubar-looked 0) (switchboard-session-changed s))))
-
 (defun switchboard--menubar-ordered ()
   "Every session as (S . DEPTH), in list order: helpers under their parent."
   (let ((switchboard--filter nil)
@@ -4251,14 +4240,12 @@ Looking means having it in the selected window of a focused frame."
   "What the menu bar shows, as a plist for `json-serialize'.
 Counts: sessions that need you and that errored, helpers included, as
 in notifications; and those working or finished and unread, helpers not:
-a parent already shows its helpers' work. PULSE is non-nil while one
-that needs you hasn't been looked at since."
-  (let ((waiting 0) (errors 0) (working 0) (unread 0) pulse)
+a parent already shows its helpers' work."
+  (let ((waiting 0) (errors 0) (working 0) (unread 0))
     (dolist (s switchboard--sessions)
       (let ((top (not (switchboard--nested-p s))))
         (pcase (switchboard-session-status s)
-          ('waiting (cl-incf waiting)
-                    (unless (switchboard--menubar-seen-p s) (setq pulse t)))
+          ('waiting (cl-incf waiting))
           ('error (cl-incf errors)))
         (when top
           ;; Not the shown status: a parent whose helper needs you still works.
@@ -4266,7 +4253,6 @@ that needs you hasn't been looked at since."
             ((or 'working 'agents) (cl-incf working))
             ('ready (when (switchboard-session-unread s) (cl-incf unread)))))))
     (list :counts (list :waiting waiting :error errors :working working :unread unread)
-          :pulse (if pulse t :false)
           :sessions
           (vconcat
            (mapcar (pcase-lambda (`(,s . ,depth))
@@ -4287,11 +4273,6 @@ that needs you hasn't been looked at since."
       (unless (equal json switchboard--menubar-sent)
         (setq switchboard--menubar-sent json)
         (process-send-string switchboard--menubar-proc (concat json "\n"))))))
-
-(defun switchboard--menubar-focus-changed ()
-  "Recount once Emacs comes forward: what you're looking at is seen now."
-  (when (process-live-p switchboard--menubar-proc)
-    (switchboard--schedule-render)))
 
 (defun switchboard--menubar-raise ()
   (select-frame-set-input-focus (window-frame (switchboard--main-window))))
@@ -4371,7 +4352,6 @@ Switchboard updates it."
   :group 'switchboard
   (cond
    ((not switchboard-menubar-mode)
-    (remove-function after-focus-change-function #'switchboard--menubar-focus-changed)
     (when (process-live-p switchboard--menubar-proc)
       (delete-process switchboard--menubar-proc))
     (setq switchboard--menubar-proc nil))
@@ -4379,7 +4359,6 @@ Switchboard updates it."
     (setq switchboard-menubar-mode nil)
     (user-error "The menu bar icon is only for macOS"))
    (t
-    (add-function :after after-focus-change-function #'switchboard--menubar-focus-changed)
     (unless (process-live-p switchboard--menubar-proc)
       (if (file-newer-than-file-p switchboard--menubar-source switchboard-menubar-program)
           (switchboard--menubar-build #'switchboard--menubar-start)

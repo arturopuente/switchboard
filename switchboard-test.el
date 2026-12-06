@@ -1788,38 +1788,17 @@ SLOTS are more fields for it, such as :parent."
     (switchboard-test--add s "crow" 'exited)
     (switchboard-test--add s "helper" 'working :parent "heron-0001")
     (switchboard-test--add s "asker" 'waiting :parent "heron-0001")
-    (let ((switchboard--menubar-looked (make-hash-table :test 'equal)))
-      (let ((snap (switchboard--menubar-snapshot)))
-        (should (equal (plist-get snap :counts)
-                       '(:waiting 2 :error 1 :working 1 :unread 1)))
-        ;; Helpers come right after their parent, a level in.
-        (should (equal (mapcar (lambda (e) (list (plist-get e :title) (plist-get e :depth)))
-                               (append (plist-get snap :sessions) nil))
-                       '(("heron" 0) ("helper" 1) ("asker" 1) ("kite" 0) ("wren" 0)
-                         ("lark" 0) ("rook" 0) ("crow" 0))))
-        ;; The parent shows its helper's prompt.
-        (should (equal (plist-get (aref (plist-get snap :sessions) 0) :key) "waiting"))
-        (should (json-serialize snap))))))
-
-(ert-deftest switchboard-test-menubar-pulses-until-seen ()
-  "NEEDS YOU pulses until you look at the session, and again when it asks again."
-  (switchboard-test--with-session s
-    (let ((switchboard--menubar-looked (make-hash-table :test 'equal))
-          (watching nil))
-      (cl-letf (((symbol-function 'switchboard--watching-p) (lambda (_) watching))
-                ((symbol-function 'frame-focus-state) (lambda (&rest _) t)))
-        (switchboard--set s 'waiting)
-        (should (eq (plist-get (switchboard--menubar-snapshot) :pulse) t))
-        (setq watching t)
-        (should (eq (plist-get (switchboard--menubar-snapshot) :pulse) :false))
-        ;; Looked at and left: still seen.
-        (setq watching nil)
-        (should (eq (plist-get (switchboard--menubar-snapshot) :pulse) :false))
-        ;; Back to work, then it asks again.
-        (switchboard--set s 'working)
-        (setf (switchboard-session-changed s) (+ (float-time) 1))
-        (setf (switchboard-session-status s) 'waiting)
-        (should (eq (plist-get (switchboard--menubar-snapshot) :pulse) t))))))
+    (let ((snap (switchboard--menubar-snapshot)))
+      (should (equal (plist-get snap :counts)
+                     '(:waiting 2 :error 1 :working 1 :unread 1)))
+      ;; Helpers come right after their parent, a level in.
+      (should (equal (mapcar (lambda (e) (list (plist-get e :title) (plist-get e :depth)))
+                             (append (plist-get snap :sessions) nil))
+                     '(("heron" 0) ("helper" 1) ("asker" 1) ("kite" 0) ("wren" 0)
+                       ("lark" 0) ("rook" 0) ("crow" 0))))
+      ;; The parent shows its helper's prompt.
+      (should (equal (plist-get (aref (plist-get snap :sessions) 0) :key) "waiting"))
+      (should (json-serialize snap)))))
 
 (ert-deftest switchboard-test-menubar-commands ()
   "Clicks come back as lines, split however the pipe delivers them."
