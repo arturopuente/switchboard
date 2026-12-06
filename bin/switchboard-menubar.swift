@@ -84,6 +84,71 @@ func duration(_ seconds: Double) -> String {
     return "\(s / 3600)h"
 }
 
+// The penguin, drawn in an 18-point box with y going down: a filled
+// silhouette with its belly, eyes and beak cut out, and the belly lit in
+// BELLY if given.
+func penguin(_ color: NSColor, belly: NSColor?) -> NSImage {
+    NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+        guard let ctx = NSGraphicsContext.current else { return false }
+        color.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 5, y: 1.4, width: 8, height: 8)).fill()       // head
+        NSBezierPath(ovalIn: NSRect(x: 3.8, y: 5, width: 10.4, height: 12)).fill()   // body
+        for (x0, s) in [(13.6, 1.0), (4.4, -1.0)] {                                 // flippers
+            let f = NSBezierPath()
+            f.move(to: NSPoint(x: x0, y: 8.8))
+            f.curve(to: NSPoint(x: x0 + 1.4 * s, y: 14.2),
+                    controlPoint1: NSPoint(x: x0 + 1.4 * s, y: 10.2),
+                    controlPoint2: NSPoint(x: x0 + 1.8 * s, y: 12.6))
+            f.curve(to: NSPoint(x: x0 - 0.8 * s, y: 10.2),
+                    controlPoint1: NSPoint(x: x0 + 0.4 * s, y: 13.5),
+                    controlPoint2: NSPoint(x: x0 - 0.5 * s, y: 11.8))
+            f.close()
+            f.fill()
+        }
+        NSBezierPath(ovalIn: NSRect(x: 5.4, y: 16.2, width: 3.2, height: 1.6)).fill()  // feet
+        NSBezierPath(ovalIn: NSRect(x: 9.4, y: 16.2, width: 3.2, height: 1.6)).fill()
+        ctx.compositingOperation = .destinationOut
+        NSBezierPath(ovalIn: NSRect(x: 5.6, y: 7.3, width: 6.8, height: 8.6)).fill()   // belly
+        NSBezierPath(ovalIn: NSRect(x: 6.75, y: 4.05, width: 1.7, height: 1.7)).fill() // eyes
+        NSBezierPath(ovalIn: NSRect(x: 9.55, y: 4.05, width: 1.7, height: 1.7)).fill()
+        let beak = NSBezierPath()
+        beak.move(to: NSPoint(x: 7.9, y: 6.1))
+        beak.line(to: NSPoint(x: 10.1, y: 6.1))
+        beak.line(to: NSPoint(x: 9, y: 7.6))
+        beak.close()
+        beak.fill()
+        ctx.compositingOperation = .sourceOver
+        if let belly {
+            belly.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 6.4, y: 8.1, width: 5.2, height: 7)).fill()
+        }
+        return true
+    }
+}
+
+// ICON, then TEXT if any, on a rounded BACKGROUND if any.
+func badge(_ icon: NSImage, text: String?, textColor: NSColor, background: NSColor?) -> NSImage {
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
+        .foregroundColor: textColor,
+    ]
+    let label = text.map { NSAttributedString(string: $0, attributes: attrs) }
+    let textSize = label?.size() ?? .zero
+    let pad: CGFloat = background == nil ? 0 : 4
+    let width = pad + 18 + (label == nil ? 0 : 2 + ceil(textSize.width) + pad / 2) + pad
+    let height: CGFloat = 20
+    return NSImage(size: NSSize(width: width, height: height), flipped: true) { rect in
+        if let background {
+            background.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+        }
+        icon.draw(in: NSRect(x: pad, y: 1, width: 18, height: 18), from: .zero,
+                  operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        label?.draw(at: NSPoint(x: pad + 20, y: (height - textSize.height) / 2))
+        return true
+    }
+}
+
 func send(_ line: String) {
     FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!)
 }
@@ -130,40 +195,39 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         drawButton()
     }
 
-    // A dot and a count for each status that has any, in the order that
-    // matters; a single dot when nothing does. Colors are picked for the
-    // menu bar's appearance here: the app's own can differ from it.
+    // The penguin, with its belly lit in the worst status color. When a
+    // session needs you, the whole item turns red. Idle, it's a template
+    // image that macOS tints like the other icons. Colors are picked for
+    // the menu bar's appearance here: the app's own can differ from it.
     func drawButton() {
         guard let button = item.button else { return }
-        let font = NSFont.menuBarFont(ofSize: 0)
-        var parts: [(String, Int)] = []
-        if let c = snapshot?.counts {
-            parts = [("waiting", c.waiting), ("error", c.error), ("working", c.working),
-                     ("unread", c.unread)].filter { $0.1 > 0 }
-        }
-        button.toolTip = parts.isEmpty ? "Switchboard: nothing going on" : "Switchboard"
-        if parts.isEmpty {
-            // A template image: macOS tints it to suit the menu bar.
-            let idle = dot(.black)
-            idle.isTemplate = true
-            button.attributedTitle = NSAttributedString()
-            button.image = idle
-            button.imagePosition = .imageOnly
+        let c = snapshot?.counts ?? Counts(waiting: 0, error: 0, working: 0, unread: 0)
+        let isDark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let fg = isDark ? NSColor.white : NSColor.black
+        let need = c.waiting + c.error
+        var said = [(c.waiting, "need you"), (c.error, "errored"), (c.working, "working"),
+                    (c.unread, "finished")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        if said.isEmpty { said = ["nothing going on"] }
+        button.toolTip = "Switchboard: " + said.joined(separator: ", ")
+        button.setAccessibilityLabel(button.toolTip)
+        button.attributedTitle = NSAttributedString()
+        button.imagePosition = .imageOnly
+
+        if c.waiting > 0 {
+            button.image = badge(penguin(.white, belly: nil), text: "\(need)", textColor: .white,
+                                 background: .systemRed)
             return
         }
-        button.image = nil
-        let isDark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let title = NSMutableAttributedString()
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .medium),
-            .foregroundColor: isDark ? NSColor(white: 1, alpha: 0.9) : NSColor(white: 0, alpha: 0.85),
-        ]
-        for (i, (key, n)) in parts.enumerated() {
-            if i > 0 { title.append(NSAttributedString(string: "  ", attributes: attrs)) }
-            title.append(attachment(dot(statusColor(key, dark: isDark)), font: font))
-            title.append(NSAttributedString(string: " \(n)", attributes: attrs))
+        let worst = c.error > 0 ? "error" : c.working > 0 ? "working" : c.unread > 0 ? "unread" : nil
+        guard let worst else {
+            let idle = penguin(.black, belly: nil)
+            idle.isTemplate = true
+            button.image = idle
+            return
         }
-        button.attributedTitle = title
+        let color = statusColor(worst, dark: isDark)
+        button.image = badge(penguin(fg, belly: color), text: need > 0 ? "\(need)" : nil,
+                             textColor: color, background: nil)
     }
 
     // The menu is rebuilt each time it opens, so the ages are current.
