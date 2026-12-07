@@ -3461,6 +3461,7 @@ They carry no `switchboard-session', so moving by rows passes over them."
     (set-window-fringes win 0 0)
     (unless switchboard--tick-timer
       (setq switchboard--tick-timer (run-at-time 0.5 0.5 #'switchboard--tick)))
+    (switchboard--menubar-autostart)
     (switchboard--render)
     win))
 
@@ -4218,6 +4219,12 @@ since `defvar-keymap' and `defface' keep existing values."
   (expand-file-name "bin/switchboard-menubar.swift" (file-name-directory switchboard--hook-script))
   "The menu bar app's source, built on first use.")
 
+(defcustom switchboard-menubar t
+  "Whether the list starts `switchboard-menubar-mode' when it first opens.
+Only on macOS with swiftc, which the Command Line Tools provide.  Turning
+the icon off from its menu keeps it off until Emacs restarts."
+  :type 'boolean)
+
 (defcustom switchboard-menubar-program
   (expand-file-name (locate-user-emacs-file "switchboard/switchboard-menubar"))
   "Where the menu bar app is built to."
@@ -4226,6 +4233,18 @@ since `defvar-keymap' and `defface' keep existing values."
 (defvar switchboard-menubar-mode)      ; a minor mode below
 (defvar switchboard--menubar-proc nil "The running menu bar app.")
 (defvar switchboard--menubar-sent nil "The last snapshot sent to it.")
+(defvar switchboard--menubar-autostarted nil
+  "Non-nil once the list has started the menu bar: it does that only once.")
+
+(defun switchboard--menubar-autostart ()
+  "Start the menu bar the first time the list opens, if `switchboard-menubar'."
+  (unless switchboard--menubar-autostarted
+    (setq switchboard--menubar-autostarted t)
+    (when (and switchboard-menubar (not switchboard-menubar-mode)
+               (eq system-type 'darwin) (not noninteractive)
+               (executable-find "swiftc"))
+      (switchboard-menubar-mode 1))))
+
 (defun switchboard--menubar-ordered ()
   "Every session as (S . DEPTH), in list order: helpers under their parent."
   (let ((switchboard--filter nil)

@@ -1815,5 +1815,24 @@ SLOTS are more fields for it, such as :parent."
                  (should (equal (reverse calls) '((open "heron-0001") (clear)))))
         (delete-process proc)))))
 
+(ert-deftest switchboard-test-menubar-starts-once ()
+  "The list starts the menu bar the first time it opens, and only then:
+turned off from its menu, it stays off."
+  (let ((switchboard--menubar-autostarted nil)
+        (switchboard-menubar t)
+        (switchboard-menubar-mode nil)
+        (system-type 'darwin)
+        (noninteractive nil)
+        (started 0))
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) "/usr/bin/swiftc"))
+              ((symbol-function 'switchboard-menubar-mode) (lambda (_) (cl-incf started))))
+      (switchboard--menubar-autostart)
+      (switchboard--menubar-autostart)
+      (should (= started 1))
+      (let ((switchboard--menubar-autostarted nil)
+            (switchboard-menubar nil))
+        (switchboard--menubar-autostart)
+        (should (= started 1))))))
+
 (provide 'switchboard-test)
 ;;; switchboard-test.el ends here

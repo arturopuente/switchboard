@@ -127,7 +127,7 @@ open -W -a "$(brew --prefix terminal-notifier)/terminal-notifier.app" \
   --args -title Switchboard -message "Notifications are on"
 ```
 
-**Menu bar.** `M-x switchboard-menubar-mode` shows the sessions in the menu bar, for when other windows cover Emacs. The icon is a penguin whose belly shows the most urgent status: blue while sessions work, green when one finished with news, and red when one errored, with a count of the ones that need you or errored. When a session needs you, the whole icon turns red. Its menu lists every session, and picking one brings Emacs forward on it. It's a small Swift app that Emacs builds with `swiftc` the first time, so it needs the Command Line Tools (`xcode-select --install`), but no Apple developer account. It quits when Emacs does. To have it on at startup, add `(switchboard-menubar-mode 1)` to your config.
+**Menu bar.** `M-x switchboard-menubar-mode` shows the sessions in the menu bar, for when other windows cover Emacs. The icon is a penguin whose belly shows the most urgent status: blue while sessions work, green when one finished with news, and red when one errored, with a count of the ones that need you or errored. When a session needs you, the whole icon turns red. Its menu lists every session, and picking one brings Emacs forward on it. It's a small Swift app that Emacs builds with `swiftc` the first time, so it needs the Command Line Tools (`xcode-select --install`), but no Apple developer account. It starts the first time the list opens, and quits when Emacs does. To keep it off, set `switchboard-menubar` to nil.
 
 **Cmd keys.** Inside its terminals, Switchboard maps Cmd keys such as Cmd-V for paste. See `switchboard-terminal-keys` to change them.
 
