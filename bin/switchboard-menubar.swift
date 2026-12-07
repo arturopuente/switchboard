@@ -312,7 +312,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func runCommand(_ sender: NSMenuItem) {
         guard let command = sender.representedObject as? String else { return }
         if command == "list" || command == "next" { activateEmacs() }
+        if command == "off" && !confirmTurnOff() { return }
         send(command)
+    }
+
+    func confirmTurnOff() -> Bool {
+        // A background app's alert would open behind other windows.
+        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        let alert = NSAlert()
+        alert.messageText = "Turn off Switchboard's menu bar icon?"
+        alert.informativeText = "M-x switchboard-menubar-mode turns it back on."
+        alert.addButton(withTitle: "Turn Off").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
 
