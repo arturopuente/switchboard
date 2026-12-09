@@ -667,11 +667,15 @@ from the session's own folder, and wait for git to be read."
         (kill-buffer buf)))))
 
 (defmacro switchboard-test--with-worktrees (names &rest body)
+  ;; Each also gets its own recently closed and cleaning-up lists.
   "Run BODY with a scratch repo and a worktree per name in NAMES.
 `switchboard-worktree-directory' points at the scratch area; in BODY,
 `root' is the repo and `(wt NAME)' a worktree's directory."
   (declare (indent 1))
-  `(let* ((top (file-name-as-directory (make-temp-file "switchboard-wt" t)))
+  `(let* ((switchboard--recent nil)
+          (switchboard--cleaning nil)
+          (switchboard--cleaning-timer nil)
+          (top (file-name-as-directory (make-temp-file "switchboard-wt" t)))
           (root (file-name-as-directory (expand-file-name "repo" top)))
           (switchboard-worktree-directory (expand-file-name "wt/" top)))
      (cl-flet ((git (dir &rest args)
@@ -705,7 +709,11 @@ from the session's own folder, and wait for git to be read."
                ((symbol-function 'switchboard--remember-closed) #'ignore)
                ((symbol-function 'message)
                 (lambda (&rest args) (setq said (apply #'format args)))))
-      (switchboard-kill s))
+      (switchboard-kill s)
+      ;; Wait out a worktree's removal, as the once-a-second check does.
+      (while switchboard--cleaning
+        (accept-process-output nil 0.05)
+        (switchboard--check-cleaning)))
     (should-not answers)
     said))
 
@@ -719,10 +727,36 @@ from the session's own folder, and wait for git to be read."
   (switchboard-test--with-worktrees '("wren")
     (let* ((switchboard--sessions nil)
            (s (switchboard-test--wt-session root (wt "wren") :branch "sb/wren")))
-      (should (string-match-p "removed .* and sb/wren" (switchboard-test--kill s '(?y))))
+      (should (string-match-p "Removed .* and branch sb/wren" (switchboard-test--kill s '(?y))))
+      (should (equal (mapcar (lambda (e) (plist-get e :id)) switchboard--recent) '("wren-0001")))
       (should-not (memq s switchboard--sessions))
       (should-not (file-directory-p (wt "wren")))
       (should-not (switchboard--git root "rev-parse" "--verify" "--quiet" "sb/wren")))))
+
+(ert-deftest switchboard-test-kill-cleans-up-without-waiting ()
+  ;; Listed under "Cleaning up" while the worktree goes, then closed.
+  (switchboard-test--with-worktrees '("wren")
+    (let* ((switchboard--sessions nil)
+           (s (switchboard-test--wt-session root (wt "wren"))))
+      (cl-letf (((symbol-function 'read-multiple-choice) (lambda (_ c &rest _) (assq ?y c)))
+                ((symbol-function 'switchboard--render) #'ignore)
+                ((symbol-function 'switchboard--save-soon) #'ignore)
+                ((symbol-function 'message) #'ignore))
+        (switchboard-kill s)
+        (should-not (memq s switchboard--sessions))
+        (should (equal (mapcar (lambda (e) (plist-get e :id)) switchboard--cleaning)
+                       '("wren-0001")))
+        (should-not switchboard--recent)
+        (should switchboard--cleaning-timer)
+        (while (process-live-p (plist-get (car switchboard--cleaning) :process))
+          (accept-process-output nil 0.05))
+        (switchboard--check-cleaning)
+        (should-not switchboard--cleaning)
+        (should-not switchboard--cleaning-timer)
+        (should (equal (mapcar (lambda (e) (plist-get e :id)) switchboard--recent)
+                       '("wren-0001")))
+        (should-not (plist-get (car switchboard--recent) :process))
+        (should-not (file-directory-p (wt "wren")))))))
 
 (ert-deftest switchboard-test-kill-keeps-an-unmerged-branch ()
   (switchboard-test--with-worktrees '("wren")
