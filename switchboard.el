@@ -222,7 +222,7 @@ nil notifies once."
                                    (:copier nil))
   id name title named harness root dir branch buffer
   (status 'ready) unread marked task detail tokens resume-id transcript changes pr
-  cwd worktree agents
+  cwd reported worktree head agents
   ;; A helper: who started it, and where it is in reporting back.
   parent keep report pending told held last-input heard stalled
   (changed (float-time)) (turn-start (float-time)))
@@ -284,22 +284,101 @@ Claude Code's daemon runs a session sent to the background as
     s))
 
 (defun switchboard--work-dir (s)
-  "Where S's agent works: the folder its hooks last reported, if it
-still exists, else the one it started in.  The agent can move to a
-worktree of its own; git and pull requests are read from there, while
-resuming and worktree cleanup stay with `switchboard-session-dir'."
+  "Where S's agent works: the folder its hooks last reported, or the
+worktree its edits went to, if it still exists, else the one it started
+in.  The agent can move to a worktree of its own; git and pull requests
+are read from there, while resuming and worktree cleanup stay with
+`switchboard-session-dir'."
   (let ((cwd (switchboard-session-cwd s)))
     (if (and cwd (file-directory-p cwd)) cwd (switchboard-session-dir s))))
 
-(defun switchboard--note-cwd (s cwd)
-  "Record CWD, the folder S's agent reported, and re-read git if it moved."
-  (when (and (stringp cwd) (file-directory-p cwd)
-             (not (equal (file-name-as-directory (expand-file-name cwd))
-                         (file-name-as-directory (expand-file-name (switchboard--work-dir s))))))
-    (setf (switchboard-session-cwd s) cwd)
+(defun switchboard--move-to (s dir)
+  "Make DIR S's working folder, and re-read git, unless it is already."
+  (unless (equal (file-name-as-directory (expand-file-name dir))
+                 (file-name-as-directory (expand-file-name (switchboard--work-dir s))))
+    (setf (switchboard-session-cwd s) dir)
     (switchboard--save-soon)
     (switchboard--update-git s)
     (switchboard--schedule-render)))
+
+(defun switchboard--note-cwd (s cwd)
+  "Record CWD, the folder S's agent reported, and re-read git if it moved.
+Only a change in what the hooks report moves S: between changes, its
+edits may have taken it to another worktree, which the hooks don't see."
+  (when (and (stringp cwd) (file-directory-p cwd)
+             (not (equal cwd (switchboard-session-reported s))))
+    (setf (switchboard-session-reported s) cwd)
+    (switchboard--move-to s cwd)))
+
+(defun switchboard--checkout (dir)
+  "The top of the git checkout DIR is in, and its repository's git dir,
+as (TOP . COMMON); nil if DIR isn't in one.  Reads files only, not git:
+it runs on every edit."
+  (when-let* ((dir (let ((d (expand-file-name dir)))
+                     ;; A new file's folder can be new too.
+                     (while (and d (not (file-directory-p d)))
+                       (setq d (let ((up (file-name-directory (directory-file-name d))))
+                                 (and (not (equal up d)) up))))
+                     d))
+              (top (locate-dominating-file dir ".git")))
+    (let* ((dotgit (expand-file-name ".git" top))
+           (gitdir (if (file-directory-p dotgit)
+                       dotgit
+                     (with-temp-buffer
+                       (ignore-errors (insert-file-contents dotgit))
+                       (and (looking-at "gitdir: \\(.*\\)")
+                            (expand-file-name (match-string 1) top)))))
+           (common (and gitdir
+                        (let ((file (expand-file-name "commondir" gitdir)))
+                          (if (file-readable-p file)
+                              (with-temp-buffer
+                                (insert-file-contents file)
+                                (expand-file-name (string-trim (buffer-string)) gitdir))
+                            gitdir)))))
+      (and common
+           (cons (file-name-as-directory (expand-file-name top))
+                 (file-name-as-directory (file-truename common)))))))
+
+(defconst switchboard--cd-re
+  (concat "\\(?:^\\|&&\\|;\\|(\\)[ \t]*"
+          "\\(?:cd\\|pushd\\|git[ \t]+-C\\)[ \t]+"
+          "\\(\"[^\"]+\"\\|'[^']+'\\|[^ \t\n;&|)]+\\)")
+  "A shell command's move to another folder: cd, pushd or git -C, and
+where to, perhaps quoted.")
+
+(defun switchboard--tool-dirs (input base)
+  "Folders the tool call INPUT wrote in or moved to, relative to BASE."
+  (let ((dirs nil))
+    (dolist (key '(file_path notebook_path))
+      (when-let* ((file (alist-get key input))
+                  ((stringp file)))
+        (push (file-name-directory (expand-file-name file base)) dirs)))
+    (when-let* ((command (alist-get 'command input))
+                ((stringp command))
+                (start 0))
+      (while (string-match switchboard--cd-re command start)
+        (setq start (match-end 0))
+        (let ((to (match-string 1 command)))
+          (when (memq (aref to 0) '(?\" ?'))
+            (setq to (substring to 1 -1)))
+          (unless (string-match-p "\\$" to)  ; a variable we can't read
+            (push (expand-file-name (substitute-in-file-name to) base) dirs)))))
+    (nreverse dirs)))
+
+(defun switchboard--follow-tool (s input)
+  "Move S to the worktree its tool call INPUT wrote in or moved to.
+The agent can work in another worktree of its repository without its
+shell moving there: editing by path, or with `cd' in each command,
+which Claude Code undoes.  Its hooks then still report the old folder.
+Only another checkout of the repository S started in counts: an edit
+to a file elsewhere, your dotfiles say, isn't where S works."
+  (when-let* ((dirs (switchboard--tool-dirs input (switchboard--work-dir s)))
+              (home (switchboard--checkout (switchboard-session-dir s))))
+    (when-let* ((here (cl-find-if
+                       (lambda (c) (and c (equal (cdr c) (cdr home))))
+                       (mapcar #'switchboard--checkout (reverse dirs)))))
+      (unless (equal (car here) (car (switchboard--checkout (switchboard--work-dir s))))
+        (switchboard--move-to s (car here))))))
 
 (defun switchboard--project (s)
   (file-name-nondirectory (directory-file-name (switchboard-session-root s))))
@@ -1007,15 +1086,23 @@ Codex keeps these in an index of its own, not in the rollout."
   "Session id to the git process reading its branch and changes.")
 
 (defconst switchboard--git-script
-  (concat "git branch --show-current 2>/dev/null; echo @@;"
+  (concat "b=$(git branch --show-current 2>/dev/null);"
+          ;; Detached: the commit, marked by a space no branch name has.
+          " if [ -n \"$b\" ]; then echo \"$b\";"
+          " else git rev-parse --short HEAD 2>/dev/null | sed 's/^/@ /'; fi; echo @@;"
           "git diff HEAD --numstat 2>/dev/null; echo @@;"
           "git ls-files --others --exclude-standard 2>/dev/null; echo @@;"
           ;; A linked worktree's git dir isn't the repository's common one.
           "[ \"$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)\" !="
           " \"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\" ]"
           " && echo worktree")
-  "One shell run that prints the branch, the diff, new files and whether
-it's a linked worktree, split by @@.")
+  "One shell run that prints the branch (or \"@ COMMIT\" when detached),
+the diff, new files and whether it's a linked worktree, split by @@.")
+
+(defun switchboard--branch-label (s)
+  "What to show for S's branch: its name, or the commit it's detached at."
+  (or (switchboard-session-branch s)
+      (and (switchboard-session-head s) (concat "@ " (switchboard-session-head s)))))
 
 (defun switchboard--update-git (s)
   "Re-read S's branch, in case the agent checked out another one, and
@@ -1059,13 +1146,21 @@ A turn can make dozens of edits; this reads git once per burst."
     (remhash (switchboard-session-id s) switchboard--git-procs)
     (when (memq s switchboard--sessions)
       (pcase-let ((`(,branch . ,changes) (switchboard--parse-git output)))
-        (when (and branch (not (equal branch (switchboard-session-branch s))))
-          ;; The old branch's pull request isn't this one's; the lookup
-          ;; below finds this one's, if any.
-          (setf (switchboard-session-branch s) branch
-                (switchboard-session-pr s) nil)
-          (switchboard--save-soon)
-          (switchboard--schedule-render))
+        ;; Detached, the old branch's name would stay: show the commit.
+        (let ((head (and branch (string-prefix-p "@ " branch) (substring branch 2))))
+          (when head (setq branch nil))
+          (unless (equal head (switchboard-session-head s))
+            (setf (switchboard-session-head s) head)
+            (switchboard--schedule-render))
+          (unless (or (equal branch (switchboard-session-branch s))
+                      ;; Not a repository (any more): keep what was known.
+                      (not (or branch head)))
+            ;; The old branch's pull request isn't this one's; the lookup
+            ;; below finds this one's, if any.
+            (setf (switchboard-session-branch s) branch
+                  (switchboard-session-pr s) nil)
+            (switchboard--save-soon)
+            (switchboard--schedule-render)))
         (unless (equal changes (switchboard-session-changes s))
           (setf (switchboard-session-changes s) changes)
           (switchboard--schedule-render))
@@ -1414,6 +1509,9 @@ Called by switchboard-hook.sh through emacsclient."
            (switchboard--codex-watch-errors s payload)))
         ((or "PreToolUse" "PostToolUse" "PostToolUseFailure")
          (when (equal event "PostToolUse")
+           ;; Not a subagent's: one can have a worktree of its own.
+           (unless agent-id
+             (switchboard--follow-tool s (alist-get 'tool_input payload)))
            (switchboard--update-git-soon s))
          (if agent-id
              ;; A subagent's tool call: it shows on the agent, not on S,
@@ -1599,7 +1697,7 @@ and no SubagentStop follows."
 
 (defconst switchboard--saved-slots
   '(id name title named harness root dir branch task resume-id transcript tokens pr
-    cwd worktree)
+    cwd reported worktree)
   "The session fields worth keeping; status and buffers are not.")
 
 (defvar switchboard--save-timer nil)
@@ -2923,8 +3021,8 @@ has focus; another session on screen (in a split) only gets an outline."
              (changes-w (switchboard--changes-width s small))
              (icon-w (round (* 0.9 small)))
              (wt-w (if (switchboard-session-worktree s) (+ icon-w 4) 0))
-             (branch (and (switchboard-session-branch s)
-                          (switchboard--clip (switchboard-session-branch s)
+             (branch (and (switchboard--branch-label s)
+                          (switchboard--clip (switchboard--branch-label s)
                                              small (- (* (if (string-empty-p text) 1 0.4)
                                                          (- age-x text-x changes-w))
                                                       icon-w 5 wt-w))))
@@ -3125,12 +3223,12 @@ FOCUSED means its window is selected."
       (when (switchboard-session-worktree s)
         (switchboard--draw-pr-icon svg 'worktree x (- y (* 0.35 size)) icon-w (plist-get pal :dim))
         (setq x (+ x icon-w 4)))
-      (when (switchboard-session-branch s)
+      (when (switchboard--branch-label s)
         (switchboard--draw-branch-icon svg s x (- y (* 0.35 size)) icon-w pal)
         (setq x (+ x icon-w 6)))
       (switchboard--svg-text svg (switchboard--clip
                                   (concat (if pr (format "#%d " (plist-get pr :number)) "")
-                                          (or (switchboard-session-branch s) "")
+                                          (or (switchboard--branch-label s) "")
                                           "   " (abbreviate-file-name (switchboard--work-dir s)))
                                   size (- width x 10))
                              x y size (plist-get pal :dim)))

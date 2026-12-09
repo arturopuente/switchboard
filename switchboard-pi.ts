@@ -167,8 +167,11 @@ export default function (pi: any) {
       for (const [id, c] of children) if (c.call === e.toolCallId && !c.background) stopChild(id);
       calls.delete(e.toolCallId);
     }
+    // A write's path, or a command's cd, says which worktree the agent works in.
+    const writes = ["edit", "write", "bash"].includes(e.toolName);
+    const input = writes ? toolInput(tool?.args ?? e.args) : undefined;
     tool = undefined;
-    send("PostToolUse", { ...base(), tool_name: e.toolName });
+    send("PostToolUse", { ...base(), tool_name: e.toolName, ...(input ? { tool_input: input } : {}) });
   });
 
   // Pi has no permission prompts of its own; extensions ask through these.

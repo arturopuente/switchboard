@@ -542,6 +542,97 @@ recorded in `switchboard-test--notified'."
               (should (switchboard-session-worktree s)))
           (delete-directory tree t))))))
 
+(defmacro switchboard-test--with-worktree (s tree &rest body)
+  "Run BODY with S's folder a git repository on main, and TREE bound to
+a linked worktree of it on branch fix.  The PR lookup is stubbed out."
+  (declare (indent 2))
+  `(let* ((default-directory (switchboard-session-dir ,s))
+          (,tree (concat (directory-file-name default-directory) "-tree/")))
+     (call-process "git" nil nil nil "init" "-q" "-b" "main")
+     (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                   "commit" "-q" "--allow-empty" "-m" "init")
+     (call-process "git" nil nil nil "worktree" "add" "-q" "-b" "fix" ,tree)
+     (cl-letf (((symbol-function 'switchboard--update-pr) #'ignore))
+       (unwind-protect
+           (progn (switchboard-test--refresh ,s) ,@body)
+         (delete-directory ,tree t)))))
+
+(defun switchboard-test--tool (s input &optional agent-id)
+  "Report that S's agent (or subagent AGENT-ID) ran a tool with INPUT,
+from the session's own folder, and wait for git to be read."
+  (switchboard-test--hook "PostToolUse"
+                          `((cwd . ,(switchboard-session-dir s)) (tool_name . "Edit")
+                            (tool_input . ,input)
+                            ,@(and agent-id `((agent_id . ,agent-id) (agent_type . "x")))))
+  (while (gethash (switchboard-session-id s) switchboard--git-procs)
+    (accept-process-output nil 0.05)))
+
+(ert-deftest switchboard-test-follows-edits-into-a-worktree ()
+  ;; The agent edits by path; its hooks still report the main checkout.
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (should (equal (switchboard-session-branch s) "main"))
+      (switchboard-test--tool s `((file_path . ,(concat tree "src/new.el"))))
+      (should (equal (switchboard--work-dir s) tree))
+      (should (equal (switchboard-session-branch s) "fix"))
+      (should (switchboard-session-worktree s))
+      ;; Its next event, still from the main checkout, doesn't move it back.
+      (switchboard-test--hook "Stop" `((cwd . ,(switchboard-session-dir s))))
+      (switchboard-test--refresh s)
+      (should (equal (switchboard-session-branch s) "fix"))
+      ;; An edit back in the main checkout does.
+      (switchboard-test--tool s `((file_path . ,(concat default-directory "a.el"))))
+      (should (equal (switchboard-session-branch s) "main")))))
+
+(ert-deftest switchboard-test-follows-cd-into-a-worktree ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (switchboard-test--tool
+       s `((command . ,(format "cd '%s' && make test" (directory-file-name tree)))))
+      (should (equal (switchboard-session-branch s) "fix")))))
+
+(ert-deftest switchboard-test-stays-for-edits-outside-the-repository ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (let ((other (make-temp-file "switchboard-other" t)))
+        (unwind-protect
+            (progn
+              (let ((default-directory other))
+                (call-process "git" nil nil nil "init" "-q" "-b" "dots"))
+              (switchboard-test--tool s `((file_path . ,(expand-file-name "x.el" other))))
+              (switchboard-test--tool s '((file_path . "/nowhere/at/all.el")))
+              (switchboard-test--tool s `((command . "cd $HOME && ls")))
+              (should (equal (switchboard-session-branch s) "main")))
+          (delete-directory other t))))))
+
+(ert-deftest switchboard-test-subagent-edits-dont-move-the-session ()
+  ;; A subagent can have a worktree of its own.
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (switchboard-test--tool s `((file_path . ,(concat tree "a.el"))) "a1")
+      (should (equal (switchboard-session-branch s) "main")))))
+
+(ert-deftest switchboard-test-detached-head-shows-the-commit ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (call-process "git" nil nil nil "checkout" "-q" "--detach")
+      (switchboard-test--refresh s)
+      (should-not (switchboard-session-branch s))
+      (should (string-match-p "\\`@ [0-9a-f]+\\'" (switchboard--branch-label s)))
+      (call-process "git" nil nil nil "checkout" "-q" "main")
+      (switchboard-test--refresh s)
+      (should (equal (switchboard--branch-label s) "main")))))
+
+(ert-deftest switchboard-test-tool-dirs-reads-paths-and-cds ()
+  (should (equal (switchboard--tool-dirs '((file_path . "src/a.el")) "/r/")
+                 '("/r/src/")))
+  (should (equal (switchboard--tool-dirs
+                  '((command . "cd /w/one && make; (cd \"/w/two x\" && ls) && git -C ../three log"))
+                  "/r/sub/")
+                 '("/w/one" "/w/two x" "/r/three")))
+  (should-not (switchboard--tool-dirs '((command . "echo cd /x; cd $TMP")) "/r/"))
+  (should-not (switchboard--tool-dirs '((file_path . :null)) "/r/")))
+
 (ert-deftest switchboard-test-tool-calls-refresh-git-once ()
   (switchboard-test--with-session s
     (let ((runs 0))
