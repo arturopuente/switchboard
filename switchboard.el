@@ -3939,14 +3939,14 @@ An empty NAME hands naming back to the agent."
 
 (defun switchboard-kill (s)
   "Kill session S.
-If it had its own worktree, merged and with nothing uncommitted, offer
-to remove that and its branch too; otherwise they're kept, for
+If it works in a worktree no other session uses, ask first whether to
+remove that too, and its branch if it's merged.  Kept, it's for
 `switchboard-prune-worktrees' to clear later."
   (interactive (list (switchboard--at-point t)))
   (if (not (switchboard-session-p s))
       (switchboard-forget s)
-    (when (y-or-n-p (format "Kill %s%s? " (switchboard--title s)
-                            (if (eq (switchboard-session-status s) 'working) " (working!)" "")))
+    (when-let* ((worktree (switchboard--session-worktree s))
+                (choice (switchboard--kill-choice s worktree)))
       (when (buffer-live-p (switchboard-session-buffer s))
         (let ((kill-buffer-query-functions nil)
               (ghostel-query-before-killing nil))
@@ -3962,7 +3962,7 @@ to remove that and its branch too; otherwise they're kept, for
         (switchboard--remember-closed s))
       (switchboard--save-soon)
       (switchboard--render)
-      (switchboard--offer-worktree-removal s))))
+      (switchboard--after-kill s worktree choice))))
 
 (defun switchboard-reopen (entry)
   "Bring back a closed session, ENTRY in the list's recent ones.
@@ -3983,28 +3983,73 @@ It resumes in its folder, continuing the same conversation."
   (setq switchboard--recent (delq entry switchboard--recent))
   (switchboard--render))
 
-(defun switchboard--offer-worktree-removal (s)
-  "After killing S, offer to remove its worktree if nothing would be lost."
-  (let* ((dir (file-name-as-directory (expand-file-name (switchboard-session-dir s))))
-         (own (and (string-prefix-p (expand-file-name switchboard-worktree-directory) dir)
-                   (not (cl-find dir switchboard--sessions
-                                 :key (lambda (o) (file-name-as-directory
-                                                   (expand-file-name (switchboard-session-dir o))))
-                                 :test #'equal))))
-         (info (and own (file-directory-p dir) (switchboard--worktree-info dir))))
-    (pcase info
-      ('nil (message "Killed %s" (switchboard--title s)))
-      (`(,root ,branch t nil)
-       (if (y-or-n-p (format "Killed %s.  Remove its worktree and branch %s too? "
-                             (switchboard--title s) branch))
-           (if (switchboard--remove-worktree dir root branch t)
-               (message "Removed %s and %s" (abbreviate-file-name dir) branch)
-             (message "Couldn't remove %s" (abbreviate-file-name dir)))
-         (message "Kept %s" (abbreviate-file-name dir))))
-      (`(,_ ,branch ,merged ,_)
-       (message "Killed %s; kept %s, it has %s.  P removes it later"
-                (switchboard--title s) (abbreviate-file-name dir)
-                (if merged "uncommitted changes" (format "unmerged work on %s" branch)))))))
+(defun switchboard--session-worktree (s)
+  "The linked worktree S works in, if no other session uses it:
+\(DIR ROOT BRANCH MERGED DIRTY), as `switchboard--worktree-info' says.
+Its own, made when it started, or one its agent moved to.  t if none."
+  (let* ((norm (lambda (d) (file-name-as-directory (expand-file-name d))))
+         ;; Its helpers in this project go when it does.
+         (gone (cons s (switchboard--nested-descendants s)))
+         (used (cl-loop for o in switchboard--sessions
+                        unless (memq o gone)
+                        nconc (list (funcall norm (switchboard-session-dir o))
+                                    (funcall norm (switchboard--work-dir o)))))
+         (candidates (delete-dups
+                      (delq nil (list (and (switchboard-session-worktree s)
+                                           (funcall norm (switchboard--work-dir s)))
+                                      (let ((dir (funcall norm (switchboard-session-dir s))))
+                                        (and (string-prefix-p (expand-file-name
+                                                               switchboard-worktree-directory)
+                                                              dir)
+                                             dir)))))))
+    (or (cl-loop for dir in candidates
+                 for info = (and (file-directory-p dir) (not (member dir used))
+                                 (switchboard--worktree-info dir))
+                 ;; The main checkout isn't one to remove.
+                 when (and info (not (equal (funcall norm (car info)) dir)))
+                 return (cons dir info))
+        t)))
+
+(defun switchboard--kill-choice (s worktree)
+  "Ask whether to kill S, and if WORKTREE isn't t, whether to remove it.
+Return `remove', `keep' or nil, to leave S be."
+  (let ((working (if (eq (switchboard-session-status s) 'working) " (working!)" "")))
+    (pcase worktree
+      ('t (and (y-or-n-p (format "Kill %s%s? " (switchboard--title s) working)) 'keep))
+      (`(,dir ,_ ,branch ,merged ,dirty)
+       (let ((answer (car (read-multiple-choice
+                           (format "Kill %s%s?  It works in %s on %s, %s.  Remove that worktree?"
+                                   (switchboard--title s) working
+                                   (abbreviate-file-name (directory-file-name dir))
+                                   (if (string-empty-p (or branch "")) "no branch" branch)
+                                   (cond (dirty "with uncommitted changes")
+                                         (merged "merged")
+                                         (t "not merged; its branch stays")))
+                           '((?y "yes" "Kill it, then remove its worktree, and its branch if merged")
+                             (?k "keep" "Kill it and keep its worktree")
+                             (?n "cancel" "Leave it running"))))))
+         (pcase answer
+           (?y (and (or (not dirty)
+                        (yes-or-no-p (format "Throw away the uncommitted changes in %s? "
+                                             (abbreviate-file-name dir))))
+                    'remove))
+           (?k 'keep)))))))
+
+(defun switchboard--after-kill (s worktree choice)
+  "Remove WORKTREE, S's, if CHOICE is `remove', and say what happened."
+  (pcase worktree
+    ('t (message "Killed %s" (switchboard--title s)))
+    (`(,dir ,root ,branch ,merged ,_)
+     (let ((where (abbreviate-file-name (directory-file-name dir))))
+       (cond ((not (eq choice 'remove))
+              (message "Killed %s; kept %s.  P removes it later" (switchboard--title s) where))
+             ((not (switchboard--remove-worktree dir root branch merged))
+              (message "Killed %s; couldn't remove %s" (switchboard--title s) where))
+             ((or merged (string-empty-p (or branch "")))
+              (message "Killed %s; removed %s%s" (switchboard--title s) where
+                       (if merged (format " and %s" branch) "")))
+             (t (message "Killed %s; removed %s, kept unmerged branch %s"
+                         (switchboard--title s) where branch)))))))
 
 (defun switchboard--orphan-worktrees ()
   "Worktrees under `switchboard-worktree-directory' that no session uses.
