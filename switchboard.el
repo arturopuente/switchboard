@@ -2017,9 +2017,14 @@ Return what became of its worktree, as a sentence, or nil if it had none."
     (when worktree
       (pcase-let ((`(,dir ,root ,branch ,merged ,dirty) worktree))
         (if (and merged (not dirty))
-            (if (switchboard--remove-worktree dir root branch t)
-                (format "Removed its worktree and branch %s." branch)
-              (format "Couldn't remove its worktree, %s." (abbreviate-file-name dir)))
+            (progn
+              (switchboard--remove-worktree
+               (switchboard--title h) dir root branch t
+               (lambda (ok)
+                 (unless ok
+                   (message "Switchboard: couldn't remove %s's worktree, %s"
+                            (switchboard--title h) (abbreviate-file-name dir)))))
+              (format "Removing its worktree and branch %s." branch))
           (format "Kept its worktree, %s, and branch %s: it has %s."
                   (abbreviate-file-name dir) branch
                   (if dirty "uncommitted changes" "unmerged commits")))))))
@@ -3057,13 +3062,13 @@ has focus; another session on screen (in a split) only gets an outline."
           (t (format "%dd ago" (/ sec 86400))))))
 
 (defun switchboard--cleaning-row (entry width pal)
-  "One dim line for ENTRY, a killed session whose worktree is going."
+  "One dim line for ENTRY, a worktree being removed."
   (let* ((fs (switchboard--font-size))
          (h (round (* 1.7 fs)))
          (y (+ (/ h 2.0) (* 0.35 fs)))
-         (title (or (plist-get entry :title) (plist-get entry :name)))
+         (title (plist-get entry :title))
          (meta (format "removing %s" (abbreviate-file-name
-                                      (directory-file-name (plist-get entry :removing)))))
+                                      (directory-file-name (plist-get entry :dir)))))
          (meta-w (+ 12 (switchboard--text-width meta fs)))
          (svg (svg-create width h)))
     (svg-rectangle svg 0 0 width h :fill (plist-get pal :bg))
@@ -3382,7 +3387,7 @@ works, and the ages shown."
                     (switchboard--eol bg))
             (dolist (entry switchboard--cleaning)
               (insert (switchboard--cached
-                       (list 'cleaning (plist-get entry :id) width)
+                       (list 'cleaning (plist-get entry :title) (plist-get entry :dir) width)
                        (lambda () (switchboard--cleaning-row entry width pal)))
                       (switchboard--eol bg))))
           (when switchboard--recent
@@ -4077,67 +4082,79 @@ Return `remove', `keep' or nil, to leave S be."
        (if (not (eq choice 'remove))
            (message "Killed %s; kept %s.  P removes it later" title where)
          (message "Killed %s; removing %s" title where)
-         (switchboard--clean-up
-          s dir (switchboard--remove-worktree-async dir root branch merged)
+         (switchboard--remove-worktree
+          title dir root branch merged
           (lambda (ok)
             (cond ((not ok) (message "Couldn't remove %s, %s's worktree" where title))
                   ((or merged (string-empty-p (or branch "")))
                    (message "Removed %s%s, %s's worktree" where
                             (if merged (format " and branch %s" branch) "") title))
                   (t (message "Removed %s, %s's worktree; kept unmerged branch %s"
-                              where title branch))))))))))
-
-(defun switchboard--remove-worktree-async (dir root branch delete-branch)
-  "Start removing the worktree at DIR from ROOT, and BRANCH if DELETE-BRANCH.
-Deleting a big worktree takes a while; this doesn't wait.  Return the
-process, which exits 0 if the worktree went."
-  (let ((default-directory root))
-    (make-process
-     :name "switchboard-remove-worktree" :noquery t :connection-type 'pipe
-     :buffer nil
-     :command (list "sh" "-c"
-                    (concat "git worktree remove --force \"$1\" > /dev/null 2>&1 || exit 1;"
-                            " [ -z \"$2\" ] || git branch -D \"$2\" > /dev/null 2>&1; exit 0")
-                    "sh" (directory-file-name dir)
-                    (if (and delete-branch branch) branch ""))
-     :sentinel #'ignore)))
+                              where title branch))))
+          (and (not (switchboard--nested-p s))
+               (append (list :closed (float-time)) (switchboard--plist s)))))))))
 
 (defvar switchboard--cleaning nil
-  "Killed sessions whose cleanup still runs, oldest first: their plists,
-as `switchboard--remember-closed' keeps them, with :process and :done.")
+  "Worktrees being removed, or waiting their turn, oldest first: plists
+of :title, what the list calls it, :dir, :root, :branch, :delete-branch,
+:process once it's started, :done, called with whether it went, and
+:closed, a killed session's entry for recently closed.")
 
 (defvar switchboard--cleaning-timer nil)
 
-(defun switchboard--clean-up (s dir proc done)
-  "List S under \"Cleaning up\", removing DIR, until PROC ends; then call
-DONE with whether it succeeded, and list S as recently closed."
+(defun switchboard--remove-worktree (title dir root branch delete-branch &optional done closed)
+  "Remove the worktree at DIR from ROOT, and BRANCH if DELETE-BRANCH, in
+the background: a big one takes a while.  It's listed as TITLE under
+\"Cleaning up\" until it's gone; then DONE, if any, is called with
+whether it went, and CLOSED, a killed session's entry, is listed as
+recently closed.  One removal runs at a time: git locks the refs that
+deleting a branch changes."
   (setq switchboard--cleaning
         (append switchboard--cleaning
-                (list (append (list :process proc :done done :removing dir :nested (switchboard--nested-p s)
-                                    :closed (float-time))
-                              (switchboard--plist s)))))
+                (list (list :title title :dir dir :root root :branch branch
+                            :delete-branch delete-branch :done done :closed closed))))
+  (switchboard--check-cleaning)
   (unless switchboard--cleaning-timer
     (setq switchboard--cleaning-timer (run-with-timer 1 1 #'switchboard--check-cleaning))))
 
+(defun switchboard--start-removal (e)
+  "Start removing the worktree cleanup entry E names; return the process."
+  (let ((default-directory (plist-get e :root))
+        (branch (plist-get e :branch)))
+    (make-process
+     :name "switchboard-remove-worktree" :noquery t :connection-type 'pipe :buffer nil
+     :command (list "sh" "-c"
+                    (concat "git worktree remove --force \"$1\" > /dev/null 2>&1 || exit 1;"
+                            " [ -z \"$2\" ] || git branch -D \"$2\" > /dev/null 2>&1; exit 0")
+                    "sh" (directory-file-name (plist-get e :dir))
+                    (if (and (plist-get e :delete-branch) branch) branch ""))
+     :sentinel #'ignore)))
+
 (defun switchboard--check-cleaning ()
-  "Move sessions whose cleanup is done from \"Cleaning up\" to recently closed."
-  (let ((finished (cl-remove-if (lambda (e) (process-live-p (plist-get e :process)))
-                                switchboard--cleaning)))
-    (when finished
-      (setq switchboard--cleaning (cl-set-difference switchboard--cleaning finished))
-      (dolist (e finished)
-        (unless (plist-get e :nested)
-          (setq switchboard--recent
-                (seq-take (cons (cl-loop for (k v) on e by #'cddr
-                                         unless (memq k '(:process :done :removing :nested))
-                                         nconc (list k v))
-                                (cl-remove (plist-get e :id) switchboard--recent
-                                           :key (lambda (r) (plist-get r :id)) :test #'equal))
-                          switchboard--recent-max)))
-        (funcall (plist-get e :done)
-                 (eq (process-exit-status (plist-get e :process)) 0)))
-      (switchboard--render)))
-  (unless switchboard--cleaning
+  "Finish the worktree removals that ended and start the next one.
+Run every second while any are listed under \"Cleaning up\"."
+  (let ((changed nil))
+    (while (when-let* ((e (car switchboard--cleaning))
+                       (proc (or (plist-get e :process)
+                                 (let ((p (switchboard--start-removal e)))
+                                   (setf (plist-get (car switchboard--cleaning) :process) p)
+                                   (setq changed t)
+                                   p))))
+             (unless (process-live-p proc)
+               (pop switchboard--cleaning)
+               (setq changed t)
+               (when-let* ((closed (plist-get e :closed)))
+                 (setq switchboard--recent
+                       (seq-take (cons closed
+                                       (cl-remove (plist-get closed :id) switchboard--recent
+                                                  :key (lambda (r) (plist-get r :id))
+                                                  :test #'equal))
+                                 switchboard--recent-max)))
+               (when-let* ((done (plist-get e :done)))
+                 (funcall done (eq (process-exit-status proc) 0)))
+               t)))
+    (when changed (switchboard--render)))
+  (when (and (null switchboard--cleaning) switchboard--cleaning-timer)
     (cancel-timer switchboard--cleaning-timer)
     (setq switchboard--cleaning-timer nil)))
 
@@ -4172,14 +4189,6 @@ the branch checked out there; DIRTY, that DIR has uncommitted changes."
                  (switchboard--git root "merge-base" "--is-ancestor" branch "HEAD") t)
             (not (string-empty-p (or (switchboard--git dir "status" "--porcelain") "")))))))
 
-(defun switchboard--remove-worktree (dir root branch delete-branch)
-  "Remove the worktree at DIR from ROOT, and BRANCH too if DELETE-BRANCH.
-Return non-nil if the worktree went."
-  (when (switchboard--git root "worktree" "remove" "--force" dir)
-    (when (and delete-branch branch (not (string-empty-p branch)))
-      (switchboard--git root "branch" "-D" branch))
-    t))
-
 (defun switchboard-prune-worktrees ()
   "Remove worktrees that no session uses, with their branches.
 You pick which; each is marked merged (into its project's checked-out
@@ -4194,19 +4203,30 @@ worktree or an unmerged branch is only removed once you confirm it."
                           (if dirty "  dirty" ""))))
          (choices (mapcar (lambda (o) (cons (funcall label o) o)) orphans))
          (picked (completing-read-multiple "Remove worktrees: " choices nil t))
+         ;; Asked about each first; then they go in the background.
+         (go (cl-loop
+              for o in (mapcar (lambda (p) (cdr (assoc p choices))) picked)
+              for (dir _root branch merged dirty) = o
+              when (or (not dirty)
+                       (yes-or-no-p (format "%s has uncommitted changes.  Throw them away? "
+                                            (abbreviate-file-name dir))))
+              collect (append o (list (or merged
+                                          (and branch (not (string-empty-p branch))
+                                               (y-or-n-p (format "%s isn't merged.  Delete it anyway? "
+                                                                 branch))))))))
+         (left (length go))
          (removed 0))
-    (dolist (o (mapcar (lambda (p) (cdr (assoc p choices))) picked))
-      (pcase-let ((`(,dir ,root ,branch ,merged ,dirty) o))
-        (when (or (not dirty)
-                  (yes-or-no-p (format "%s has uncommitted changes.  Throw them away? "
-                                       (abbreviate-file-name dir))))
-          (if (switchboard--remove-worktree
-               dir root branch
-               (or merged (and branch (not (string-empty-p branch))
-                               (y-or-n-p (format "%s isn't merged.  Delete it anyway? " branch)))))
-              (cl-incf removed)
-            (message "Switchboard: couldn't remove %s" (abbreviate-file-name dir))))))
-    (message "Removed %d worktree%s" removed (if (= removed 1) "" "s"))))
+    (if (null go)
+        (message "Removed no worktrees")
+      (message "Removing %d worktree%s" left (if (= left 1) "" "s"))
+      (pcase-dolist (`(,dir ,root ,branch ,_ ,_ ,delete) go)
+        (switchboard--remove-worktree
+         (file-name-nondirectory (directory-file-name dir)) dir root branch delete
+         (lambda (ok)
+           (if ok (cl-incf removed)
+             (message "Switchboard: couldn't remove %s" (abbreviate-file-name dir)))
+           (when (zerop (cl-decf left))
+             (message "Removed %d worktree%s" removed (if (= removed 1) "" "s")))))))))
 
 (defun switchboard-pause (s)
   "Stop session S's process but keep it listed, to resume later.

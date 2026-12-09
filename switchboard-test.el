@@ -694,6 +694,13 @@ from the session's own folder, and wait for git to be read."
              ,@body)
          (delete-directory top t)))))
 
+(defun switchboard-test--finish-cleaning ()
+  "Wait out the worktree removals listed, as the once-a-second check does."
+  (cl-letf (((symbol-function 'switchboard--render) #'ignore))
+    (while switchboard--cleaning
+      (accept-process-output nil 0.05)
+      (switchboard--check-cleaning))))
+
 (defun switchboard-test--kill (s answers)
   "Press x on S, answering its questions with ANSWERS in order: a key for
 `read-multiple-choice', t or nil for the others.  Return what it said."
@@ -710,10 +717,7 @@ from the session's own folder, and wait for git to be read."
                ((symbol-function 'message)
                 (lambda (&rest args) (setq said (apply #'format args)))))
       (switchboard-kill s)
-      ;; Wait out a worktree's removal, as the once-a-second check does.
-      (while switchboard--cleaning
-        (accept-process-output nil 0.05)
-        (switchboard--check-cleaning)))
+      (switchboard-test--finish-cleaning))
     (should-not answers)
     said))
 
@@ -744,8 +748,8 @@ from the session's own folder, and wait for git to be read."
                 ((symbol-function 'message) #'ignore))
         (switchboard-kill s)
         (should-not (memq s switchboard--sessions))
-        (should (equal (mapcar (lambda (e) (plist-get e :id)) switchboard--cleaning)
-                       '("wren-0001")))
+        (should (equal (mapcar (lambda (e) (plist-get e :title)) switchboard--cleaning)
+                       '("wren")))
         (should-not switchboard--recent)
         (should switchboard--cleaning-timer)
         (while (process-live-p (plist-get (car switchboard--cleaning) :process))
@@ -825,7 +829,9 @@ from the session's own folder, and wait for git to be read."
                 ((symbol-function 'yes-or-no-p) (lambda (p) (push p asked) t))
                 ((symbol-function 'y-or-n-p) (lambda (p) (push p asked) nil))
                 ((symbol-function 'message) #'ignore))
-        (switchboard-prune-worktrees))
+        (switchboard-prune-worktrees)
+        (should (= (length switchboard--cleaning) 3))
+        (switchboard-test--finish-cleaning))
       (should-not (switchboard--orphan-worktrees))
       ;; Asked about c's changes and b's unmerged branch, which it kept.
       (should (= (length asked) 2))
@@ -1805,6 +1811,7 @@ from the session's own folder, and wait for git to be read."
       (should (string-prefix-p "sb/w-" (switchboard-session-branch h)))
       (switchboard-test--expire h)
       (should-not (memq h switchboard--sessions))
+      (switchboard-test--finish-cleaning)
       (should-not (file-directory-p dir)))))
 
 (ert-deftest switchboard-test-helper-unmerged-commits-are-kept ()
@@ -1823,6 +1830,7 @@ from the session's own folder, and wait for git to be read."
                       "merge" "-q" branch))
       (switchboard-test--expire h)
       (should-not (memq h switchboard--sessions))
+      (switchboard-test--finish-cleaning)
       (should-not (file-directory-p dir)))))
 
 (ert-deftest switchboard-test-helper-merged-into-a-worktree-parent-can-go ()
