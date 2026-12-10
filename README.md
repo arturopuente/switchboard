@@ -179,4 +179,4 @@ Switchboard changes how it starts each agent. These changes apply only to sessio
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE).
