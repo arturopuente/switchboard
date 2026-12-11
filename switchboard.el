@@ -1316,13 +1316,49 @@ while a check on one of them is still running.")
   "Seconds between reads of a repository's pull requests while checks run.")
 
 (defconst switchboard--pr-jq
-  (concat "map({number, head: .headRefName, state, draft: .isDraft,"
+  (concat "map({number, head: .headRefName, oid: .headRefOid, state, draft: .isDraft,"
           " review: .reviewDecision, mergeable,"
           " checks: [.statusCheckRollup[]? | {name: (.name // .context),"
           " state: (if .status then (if .status == \"COMPLETED\" then .conclusion"
           " else \"PENDING\" end) else .state end)}]})")
   "Cuts gh's pull requests down to what Switchboard reads.  A check run
 has a status and, once completed, a conclusion; a commit status has a state.")
+
+(defconst switchboard--pr-command
+  (list "gh" "pr" "list" "--state" "all" "--limit" "100"
+        "--json" (concat "number,headRefName,headRefOid,state,isDraft,"
+                         "reviewDecision,mergeable,statusCheckRollup")
+        "--jq" switchboard--pr-jq)
+  "Reads a repository's newest pull requests, for `switchboard--parse-prs'.")
+
+(defun switchboard--prs-of (root &optional fetch)
+  "The pull requests of the repository at ROOT, as last read, or nil.
+With FETCH, read them now if they haven't been: that waits on gh."
+  (let ((true (file-name-as-directory (file-truename root))))
+    (or (gethash root switchboard--prs)
+        ;; Read under a session's root, which may be spelled another way.
+        (cl-loop for key being the hash-keys of switchboard--prs using (hash-values table)
+                 when (equal (file-name-as-directory (file-truename key)) true)
+                 return table)
+        (when (and fetch (executable-find "gh") (file-directory-p root))
+          (with-temp-buffer
+            (let ((default-directory root))
+              (when (eq 0 (apply #'call-process (car switchboard--pr-command) nil '(t nil) nil
+                                 (cdr switchboard--pr-command)))
+                (when-let* ((table (ignore-errors (switchboard--parse-prs (buffer-string)))))
+                  (puthash root (float-time) switchboard--pr-checked)
+                  (puthash root table switchboard--prs)))))))))
+
+(defun switchboard--merged-by-pr-p (root branch &optional fetch)
+  "Non-nil if BRANCH, in the repository at ROOT, went in through a merged
+pull request: squashed or rebased, it isn't an ancestor of the base.
+Only if all of its commits were in that pull request; any made after it
+merged keep it unmerged.  FETCH as `switchboard--prs-of' says."
+  (when-let* ((table (switchboard--prs-of root fetch))
+              (pr (gethash branch table))
+              ((eq (plist-get pr :state) 'merged))
+              (oid (plist-get pr :oid)))
+    (switchboard--git root "merge-base" "--is-ancestor" branch oid)))
 
 (defun switchboard--checks-state (checks)
   "`failing', `pending' or `passing', summing up CHECKS; nil if none."
@@ -1341,7 +1377,8 @@ has a status and, once completed, a conclusion; a commit status has a state.")
 (defun switchboard--parse-prs (json)
   "Pull requests from gh's JSON, cut down by `switchboard--pr-jq', as a
 hash table from head branch to (:number N :state STATE :draft BOOL
-:review REVIEW :conflicts BOOL :checks CHECKS :failed NAMES).  STATE is
+:review REVIEW :conflicts BOOL :checks CHECKS :failed NAMES :oid OID).
+OID is the commit the pull request's branch was at.  STATE is
 `open', `merged' or `closed'; REVIEW `changes', `approved' or nil;
 CHECKS as `switchboard--checks-state' says.  The newest pull request
 from a branch wins, and gh lists the newest first."
@@ -1363,7 +1400,8 @@ from a branch wins, and gh lists the newest first."
                                           when (member (alist-get 'state c)
                                                        '("FAILURE" "ERROR" "TIMED_OUT"
                                                          "ACTION_REQUIRED" "STARTUP_FAILURE"))
-                                          collect (alist-get 'name c)))
+                                          collect (alist-get 'name c))
+                         :oid (alist-get 'oid pr))
                    table))))
     table))
 
@@ -1427,10 +1465,7 @@ the background, and give each of its sessions its own.  Not again within
                   ;; Dropped: a failed read only keeps what was known.
                   :stderr (make-pipe-process :name " *switchboard-pr-stderr*" :noquery t
                                              :filter #'ignore :sentinel #'ignore)
-                  :command (list "gh" "pr" "list" "--state" "all" "--limit" "100"
-                                 "--json" (concat "number,headRefName,state,isDraft,"
-                                                  "reviewDecision,mergeable,statusCheckRollup")
-                                 "--jq" switchboard--pr-jq)
+                  :command switchboard--pr-command
                   :sentinel (lambda (proc _event)
                               (unless (process-live-p proc)
                                 (switchboard--prs-done root proc))))
@@ -4519,7 +4554,7 @@ Its own, made when it started, or one its agent moved to.  t if none."
                                              dir)))))))
     (or (cl-loop for dir in candidates
                  for info = (and (file-directory-p dir) (not (member dir used))
-                                 (switchboard--worktree-info dir))
+                                 (switchboard--worktree-info dir t))
                  ;; The main checkout isn't one to remove.
                  when (and info (not (equal (funcall norm (car info)) dir)))
                  return (cons dir info))
@@ -4636,35 +4671,59 @@ Run every second while any are listed under \"Cleaning up\"."
     (cancel-timer switchboard--cleaning-timer)
     (setq switchboard--cleaning-timer nil)))
 
-(defun switchboard--orphan-worktrees ()
-  "Worktrees under `switchboard-worktree-directory' that no session uses.
-Return a list of (DIR ROOT BRANCH MERGED DIRTY)."
-  (let ((used (mapcar (lambda (s) (file-name-as-directory
-                                   (expand-file-name (switchboard-session-dir s))))
-                      switchboard--sessions))
-        (top (expand-file-name switchboard-worktree-directory)))
-    (cl-loop
-     for repo in (and (file-directory-p top) (directory-files top t "\\`[^.]"))
-     when (file-directory-p repo)
-     nconc
-     (cl-loop
-      for dir in (directory-files repo t "\\`[^.]")
-      for dir/ = (file-name-as-directory dir)
-      for info = (and (file-directory-p dir) (not (member dir/ used))
-                      (switchboard--worktree-info dir/))
-      when info collect (cons dir/ info)))))
+(defun switchboard--linked-worktrees (root)
+  "The linked worktrees of the repository at ROOT, not its main checkout."
+  (when-let* (((file-directory-p root))
+              (out (switchboard--git root "worktree" "list" "--porcelain")))
+    (cdr (cl-loop for line in (split-string out "\n" t)
+                  when (string-prefix-p "worktree " line)
+                  collect (file-name-as-directory (substring line (length "worktree ")))))))
 
-(defun switchboard--worktree-info (dir)
+(defun switchboard--orphan-worktrees ()
+  "Worktrees no session uses: those under `switchboard-worktree-directory',
+and every linked worktree of the projects Switchboard knows, wherever
+its agent made it.  Return a list of (DIR ROOT BRANCH MERGED DIRTY).
+Folders are compared with links resolved, as git reports them."
+  (let* ((norm (lambda (d) (file-name-as-directory (file-truename d))))
+         (used (cl-loop for s in switchboard--sessions
+                        nconc (list (funcall norm (switchboard-session-dir s))
+                                    (funcall norm (switchboard--work-dir s)))))
+         (top (expand-file-name switchboard-worktree-directory))
+         (dirs (delete-dups
+                (mapcar norm
+                        (append
+                         (cl-loop for repo in (and (file-directory-p top)
+                                                   (directory-files top t "\\`[^.]"))
+                                  when (file-directory-p repo)
+                                  append (directory-files repo t "\\`[^.]"))
+                         (cl-loop for root in (delete-dups
+                                               (append (switchboard--known-projects)
+                                                       (mapcar (lambda (e)
+                                                                 (funcall norm (plist-get e :root)))
+                                                               switchboard--recent)))
+                                  append (switchboard--linked-worktrees root)))))))
+    (cl-loop for dir in dirs
+             for info = (and (file-directory-p dir) (not (member dir used))
+                             (switchboard--worktree-info dir t))
+             ;; The main checkout isn't one to remove.
+             when (and info (not (equal (funcall norm (car info)) dir)))
+             collect (cons dir info))))
+
+(defun switchboard--worktree-info (dir &optional fetch)
   "(ROOT BRANCH MERGED DIRTY) for the worktree at DIR, or nil if it isn't one.
 ROOT is its project's main checkout; MERGED means BRANCH is merged into
-the branch checked out there; DIRTY, that DIR has uncommitted changes."
+the branch checked out there, or went in through a merged pull request;
+DIRTY, that DIR has uncommitted changes.  With FETCH, the repository's
+pull requests are read for that if they haven't been."
   (when-let* ((common (switchboard--git dir "rev-parse" "--path-format=absolute"
                                         "--git-common-dir")))
     (let ((root (file-name-as-directory (file-name-directory (directory-file-name common))))
           (branch (switchboard--git dir "branch" "--show-current")))
       (list root branch
             (and branch (not (string-empty-p branch))
-                 (switchboard--git root "merge-base" "--is-ancestor" branch "HEAD") t)
+                 (or (switchboard--git root "merge-base" "--is-ancestor" branch "HEAD")
+                     (switchboard--merged-by-pr-p root branch fetch))
+                 t)
             (not (string-empty-p (or (switchboard--git dir "status" "--porcelain") "")))))))
 
 (defun switchboard-prune-worktrees ()

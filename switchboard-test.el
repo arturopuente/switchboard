@@ -925,7 +925,7 @@ from the session's own folder, and wait for git to be read."
 (defconst switchboard-test--prs-json
   (json-serialize
    (vector
-    '((number . 9) (head . "fix") (state . "OPEN") (draft . :false)
+    '((number . 9) (head . "fix") (oid . "abc123") (state . "OPEN") (draft . :false)
       (review . "CHANGES_REQUESTED") (mergeable . "CONFLICTING")
       (checks . [((name . "lint") (state . "SUCCESS")) ((name . "test/unit") (state . "FAILURE"))]))
     '((number . 4) (head . "fix") (state . "CLOSED") (draft . :false) (review . "")
@@ -941,10 +941,10 @@ from the session's own folder, and wait for git to be read."
     ;; The newest pull request from a branch wins.
     (should (equal (gethash "fix" table)
                    '(:number 9 :state open :draft nil :review changes :conflicts t
-                     :checks failing :failed ("test/unit"))))
+                     :checks failing :failed ("test/unit") :oid "abc123")))
     (should (equal (gethash "other" table)
                    '(:number 8 :state open :draft t :review approved :conflicts nil
-                     :checks pending :failed nil)))
+                     :checks pending :failed nil :oid nil)))
     (should (equal (plist-get (gethash "done" table) :checks) 'passing))
     (should (eq (plist-get (gethash "done" table) :state) 'merged))))
 
@@ -1248,6 +1248,33 @@ from the session's own folder, and wait for git to be read."
         (setf (switchboard-session-pr s) '(:number 9 :state open))
         (switchboard-open-pr s)
         (should (equal (car ran) '("gh" "pr" "view" "--web" "9")))))))
+
+(ert-deftest switchboard-test-worktrees-beside-the-repo-and-squash-merges ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (let ((default-directory tree)
+            (switchboard--recent nil))
+        (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                      "commit" "-q" "--allow-empty" "-m" "work")
+        (cl-letf (((symbol-function 'switchboard--known-projects)
+                   (lambda () (list (switchboard-session-dir s)))))
+          ;; Beside the repository, not under ~/.worktrees, it's still found.
+          (should (equal (mapcar (lambda (o) (list (car o) (nth 2 o) (nth 3 o)))
+                                 (switchboard--orphan-worktrees))
+                         (list (list (file-truename tree) "fix" nil))))
+          ;; Squash-merged through a pull request at its last commit: merged.
+          (let ((oid (switchboard--git tree "rev-parse" "HEAD"))
+                (table (make-hash-table :test 'equal)))
+            (puthash "fix" (list :number 3 :state 'merged :oid oid) table)
+            (puthash (switchboard-session-root s) table switchboard--prs)
+            (should (nth 3 (car (switchboard--orphan-worktrees))))
+            ;; A commit made after it merged keeps it unmerged.
+            (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                          "commit" "-q" "--allow-empty" "-m" "more")
+            (should-not (nth 3 (car (switchboard--orphan-worktrees)))))
+          ;; A session working there keeps it.
+          (setf (switchboard-session-cwd s) tree)
+          (should-not (switchboard--orphan-worktrees)))))))
 
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")

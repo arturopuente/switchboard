@@ -162,7 +162,7 @@ To have Emacs open on the list when it starts without a file or directory to ope
 
 ![The new-session menu, with options for a worktree, name, first prompt and agent](docs/screenshots/new-session.png)
 
-Sessions use their own settings, so your global Claude Code and Codex configuration isn't changed. New worktrees go in `~/.worktrees/`; set `switchboard-worktree-directory` to change that. `M-x customize-group RET switchboard` lists the other options.
+Sessions use their own settings, so your global Claude Code and Codex configuration isn't changed. New worktrees go in `~/.worktrees/`; set `switchboard-worktree-directory` to change that. `P` removes worktrees no session uses: those, and any an agent made elsewhere for a project you have sessions in. A branch counts as merged once its pull request is, squashed or not, unless it has commits from after. `M-x customize-group RET switchboard` lists the other options.
 
 **Codex.** Codex skips hooks until you trust them, so run `/hooks` in a Codex session once. You need to do this again if Switchboard's folder moves. Until then, Switchboard falls back to Codex's `notify`, which shows less detail.
 
