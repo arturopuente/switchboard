@@ -1329,6 +1329,7 @@ while a check on one of them is still running.")
 (defconst switchboard--pr-jq
   (concat "map({number, head: .headRefName, oid: .headRefOid, state, draft: .isDraft,"
           " review: .reviewDecision, mergeable,"
+          " comments: ((.comments | length) + ([.reviews[]? | select(.body != \"\")] | length)),"
           " checks: [.statusCheckRollup[]? | {name: (.name // .context),"
           " state: (if .status then (if .status == \"COMPLETED\" then .conclusion"
           " else \"PENDING\" end) else .state end)}]})")
@@ -1338,7 +1339,7 @@ has a status and, once completed, a conclusion; a commit status has a state.")
 (defconst switchboard--pr-command
   (list "gh" "pr" "list" "--state" "all" "--limit" "100"
         "--json" (concat "number,headRefName,headRefOid,state,isDraft,"
-                         "reviewDecision,mergeable,statusCheckRollup")
+                         "reviewDecision,mergeable,statusCheckRollup,comments,reviews")
         "--jq" switchboard--pr-jq)
   "Reads a repository's newest pull requests, for `switchboard--parse-prs'.")
 
@@ -1388,8 +1389,9 @@ merged keep it unmerged.  FETCH as `switchboard--prs-of' says."
 (defun switchboard--parse-prs (json)
   "Pull requests from gh's JSON, cut down by `switchboard--pr-jq', as a
 hash table from head branch to (:number N :state STATE :draft BOOL
-:review REVIEW :conflicts BOOL :checks CHECKS :failed NAMES :oid OID).
-OID is the commit the pull request's branch was at.  STATE is
+:review REVIEW :conflicts BOOL :checks CHECKS :failed NAMES :oid OID
+:comments N).  OID is the commit the pull request's branch was at; N
+counts its comments and the reviews that say something.  STATE is
 `open', `merged' or `closed'; REVIEW `changes', `approved' or nil;
 CHECKS as `switchboard--checks-state' says.  The newest pull request
 from a branch wins, and gh lists the newest first."
@@ -1412,7 +1414,8 @@ from a branch wins, and gh lists the newest first."
                                                        '("FAILURE" "ERROR" "TIMED_OUT"
                                                          "ACTION_REQUIRED" "STARTUP_FAILURE"))
                                           collect (alist-get 'name c))
-                         :oid (alist-get 'oid pr))
+                         :oid (alist-get 'oid pr)
+                         :comments (or (alist-get 'comments pr) 0))
                    table))))
     table))
 
@@ -3163,6 +3166,8 @@ or `closed'."
          (dot (lambda (cx cy) (svg-circle g cx cy 1.9)))
          (path (lambda (d &rest props) (apply #'svg-node g 'path :d d props))))
     (pcase kind
+      ('comment                         ; a speech bubble
+       (funcall path "M2.5 3.6 Q2.5 2.2 3.9 2.2 H12.1 Q13.5 2.2 13.5 3.6 V9.4 Q13.5 10.8 12.1 10.8 H7.2 L4.3 13.6 V10.8 H3.9 Q2.5 10.8 2.5 9.4 Z"))
       ('worktree                        ; a folder: a checkout of its own
        (funcall path "M2 4.6 Q2 3 3.6 3 H6.4 L8 4.6 H12.4 Q14 4.6 14 6.2 V11.4 Q14 13 12.4 13 H3.6 Q2 13 2 11.4 Z"))
       ('branch
@@ -3553,7 +3558,8 @@ has focus; another session on screen (in a split) only gets an outline."
 
 (defun switchboard--draw-where (svg s x0 x1 y size pal)
   "Draw S's third line from X0 to X1 on baseline Y: its worktree and branch
-on the left, its pull request and work badge on the right."
+on the left; its pull request, how many comments it has and its work badge
+on the right."
   (let* ((dim (plist-get pal :dim))
          (icon-w (round (* 0.9 size)))
          (cy (- y (* 0.35 size)))
@@ -3562,6 +3568,14 @@ on the left, its pull request and work badge on the right."
     (when (switchboard--work-badge s)
       (switchboard--draw-work-badge svg s x y size)
       (setq x (- x (switchboard--work-badge-width s size))))
+    ;; Right of the pull request: how many comments it has.
+    (when-let* ((n (plist-get (switchboard-session-pr s) :comments))
+                ((> n 0))
+                (text (number-to-string n)))
+      (switchboard--svg-text svg text x y size dim :text-anchor "end")
+      (setq x (- x (switchboard--text-width text size) 3 icon-w))
+      (switchboard--draw-pr-icon svg 'comment x cy icon-w dim)
+      (setq x (- x 8)))
     (when-let* ((pr (switchboard--pr-label s)))
       (switchboard--svg-text svg pr x y size (switchboard--pr-color s pal)
                              :text-anchor "end" :font-weight "bold")

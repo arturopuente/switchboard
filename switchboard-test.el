@@ -925,7 +925,7 @@ from the session's own folder, and wait for git to be read."
 (defconst switchboard-test--prs-json
   (json-serialize
    (vector
-    '((number . 9) (head . "fix") (oid . "abc123") (state . "OPEN") (draft . :false)
+    '((number . 9) (head . "fix") (oid . "abc123") (comments . 3) (state . "OPEN") (draft . :false)
       (review . "CHANGES_REQUESTED") (mergeable . "CONFLICTING")
       (checks . [((name . "lint") (state . "SUCCESS")) ((name . "test/unit") (state . "FAILURE"))]))
     '((number . 4) (head . "fix") (state . "CLOSED") (draft . :false) (review . "")
@@ -941,10 +941,10 @@ from the session's own folder, and wait for git to be read."
     ;; The newest pull request from a branch wins.
     (should (equal (gethash "fix" table)
                    '(:number 9 :state open :draft nil :review changes :conflicts t
-                     :checks failing :failed ("test/unit") :oid "abc123")))
+                     :checks failing :failed ("test/unit") :oid "abc123" :comments 3)))
     (should (equal (gethash "other" table)
                    '(:number 8 :state open :draft t :review approved :conflicts nil
-                     :checks pending :failed nil :oid nil)))
+                     :checks pending :failed nil :oid nil :comments 0)))
     (should (equal (plist-get (gethash "done" table) :checks) 'passing))
     (should (eq (plist-get (gethash "done" table) :state) 'merged))))
 
@@ -1283,8 +1283,12 @@ from the session's own folder, and wait for git to be read."
     (should (equal (switchboard--row-branch-label s) "fix"))
     (setf (switchboard-session-pr s) '(:number 8735 :state open :draft t))
     (should (equal (switchboard--row-branch-label s) "draft #8735"))
-    (setf (switchboard-session-pr s) '(:number 8735 :state open))
+    (setf (switchboard-session-pr s) '(:number 8735 :state open :comments 4))
     (should (equal (switchboard--row-branch-label s) "#8735"))
+    ;; Its comments, right of it on the third line.
+    (should (string-match-p ">4</text>" (plist-get (cdr (get-text-property
+                                                         0 'display (switchboard--row s 1 400 nil (switchboard--palette))))
+                                                   :data)))
     (should (switchboard--terminal-header s 800 (switchboard--palette)))))
 
 (ert-deftest switchboard-test-third-line-for-a-branch-of-its-own ()
