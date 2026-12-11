@@ -1276,6 +1276,16 @@ from the session's own folder, and wait for git to be read."
           (setf (switchboard-session-cwd s) tree)
           (should-not (switchboard--orphan-worktrees)))))))
 
+(ert-deftest switchboard-test-row-names-the-pull-request ()
+  (switchboard-test--with-session s
+    (setf (switchboard-session-branch s) "fix")
+    (should (equal (switchboard--row-branch-label s) "fix"))
+    (setf (switchboard-session-pr s) '(:number 8735 :state open :draft t))
+    (should (equal (switchboard--row-branch-label s) "draft #8735"))
+    (setf (switchboard-session-pr s) '(:number 8735 :state open))
+    (should (equal (switchboard--row-branch-label s) "#8735"))
+    (should (switchboard--terminal-header s 800 (switchboard--palette)))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))

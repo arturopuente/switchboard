@@ -1199,6 +1199,17 @@ A helper in a worktree of its own branches off its parent's branch."
               (parent (switchboard--parent s)))
     (switchboard-session-branch parent)))
 
+(defun switchboard--pr-label (s)
+  "S's pull request as \"#12\", or \"draft #12\" while it's a draft; nil if none."
+  (when-let* ((pr (switchboard-session-pr s)))
+    (format "%s#%d" (if (eq (switchboard--pr-state s) 'draft) "draft " "")
+            (plist-get pr :number))))
+
+(defun switchboard--row-branch-label (s)
+  "What S's row shows for its branch: its pull request, if it has one,
+which says more in the room a row has; else the branch."
+  (or (switchboard--pr-label s) (switchboard--branch-label s)))
+
 (defun switchboard--parse-sig (output)
   "The \"HEAD HASH\" signature in OUTPUT of `switchboard--sig-script', or nil."
   (and (string-match "^sig \\([0-9a-f]+ [0-9a-f]+\\)$" output)
@@ -3498,7 +3509,7 @@ has focus; another session on screen (in a split) only gets an outline."
              (icon-w (round (* 0.9 small)))
              (wt-w (if (switchboard-session-worktree s) (+ icon-w 4) 0))
              (branch (and (switchboard--branch-label s)
-                          (switchboard--clip (switchboard--branch-label s)
+                          (switchboard--clip (switchboard--row-branch-label s)
                                              small (- (* (if (string-empty-p text) 1 0.4)
                                                          (- age-x text-x changes-w work-w))
                                                       icon-w 5 wt-w))))
@@ -3726,8 +3737,7 @@ FOCUSED means its window is selected."
     (setq x (+ x (switchboard--text-width (switchboard--title s) fs) 10))
     (setq x (+ x (switchboard--draw-badge svg s x y size pal) 12))
     (setq x (+ x (switchboard--draw-label svg s x y size) 18))
-    (let ((icon-w (round (* 0.9 size)))
-          (pr (switchboard-session-pr s)))
+    (let ((icon-w (round (* 0.9 size))))
       (when (switchboard-session-worktree s)
         (switchboard--draw-pr-icon svg 'worktree x (- y (* 0.35 size)) icon-w (plist-get pal :dim))
         (setq x (+ x icon-w 4)))
@@ -3735,7 +3745,9 @@ FOCUSED means its window is selected."
         (switchboard--draw-branch-icon svg s x (- y (* 0.35 size)) icon-w pal)
         (setq x (+ x icon-w 6)))
       (switchboard--svg-text svg (switchboard--clip
-                                  (concat (if pr (format "#%d " (plist-get pr :number)) "")
+                                  (concat (if-let* ((pr (switchboard--pr-label s)))
+                                              (concat pr " ")
+                                            "")
                                           (or (switchboard--branch-label s) "")
                                           "   " (abbreviate-file-name (switchboard--work-dir s)))
                                   size (- width x 10))
