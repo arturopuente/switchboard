@@ -3983,6 +3983,7 @@ redraws, and starts it again."
   "d" #'switchboard-diff
   "D" #'switchboard-magit
   "." #'switchboard-act
+  "o" #'switchboard-open-pr
   "/" #'switchboard-filter
   "TAB" #'switchboard-fold
   "K" #'switchboard-move-group-up
@@ -4925,6 +4926,36 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
                                 (when (> (buffer-size (process-buffer proc)) 0)
                                   (display-buffer (process-buffer proc))))))))
 
+(defun switchboard-open-pr (s)
+  "Open S's pull request in the browser.  With none yet, push S's branch
+and open GitHub's page for making one.  Its worktree, if it has one, is
+where the branch is read."
+  (interactive (list (switchboard--current)))
+  (let ((branch (switchboard-session-branch s))
+        (pr (switchboard-session-pr s)))
+    (unless (switchboard--pr-branch-p branch)
+      (user-error "%s is on %s, not a branch of its own" (switchboard--title s)
+                  (or (switchboard--branch-label s) "no branch")))
+    (unless (executable-find "gh")
+      (user-error "Pull requests need gh: brew install gh"))
+    (if pr
+        (switchboard--gh-pr s "view" "--web" (number-to-string (plist-get pr :number)))
+      (let ((default-directory (switchboard--work-dir s))
+            (buf (get-buffer-create "*switchboard-gh*")))
+        (with-current-buffer buf (let ((inhibit-read-only t)) (erase-buffer)))
+        (message "Pushing %s..." branch)
+        (make-process
+         :name "switchboard-pr-create" :buffer buf :noquery t
+         :command (list "sh" "-c" "git push -u origin HEAD && gh pr create --web")
+         :sentinel (lambda (proc _event)
+                     (unless (process-live-p proc)
+                       (if (zerop (process-exit-status proc))
+                           (progn (message "Opened a new pull request for %s in the browser" branch)
+                                  ;; Made there, it shows here at the next read.
+                                  (switchboard--read-prs (switchboard-session-root s) t))
+                         (display-buffer (process-buffer proc))
+                         (message "Couldn't open a pull request for %s" branch)))))))))
+
 (transient-define-suffix switchboard--act-diff ()
   :description (lambda ()
                  (if (plist-get (switchboard-session-seen (switchboard--act-session)) :commit)
@@ -4955,9 +4986,11 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
   (switchboard--gh-pr (switchboard--act-session) "checks" (number-to-string (switchboard--act-pr))))
 
 (transient-define-suffix switchboard--act-browse ()
-  :description (lambda () (format "Open #%d in the browser" (switchboard--act-pr)))
+  :description (lambda () (if (switchboard--act-pr)
+                              (format "Open #%d in the browser" (switchboard--act-pr))
+                            "Push it and open a pull request in the browser"))
   (interactive)
-  (switchboard--gh-pr (switchboard--act-session) "view" "--web" (number-to-string (switchboard--act-pr))))
+  (switchboard-open-pr (switchboard--act-session)))
 
 (transient-define-suffix switchboard--act-auto-fix ()
   :description (lambda ()
@@ -4998,7 +5031,8 @@ changes, ask its agent to fix or ship them, or close it once merged."
    ("d" switchboard--act-diff)
    ("s" switchboard--act-seen :if (lambda () (switchboard--act-stage-p 'review)))
    ("c" switchboard--act-checks :if (lambda () (eq (plist-get (switchboard-session-pr (switchboard--act-session)) :state) 'open)))
-   ("o" switchboard--act-browse :if switchboard--act-pr)
+   ("o" switchboard--act-browse
+    :if (lambda () (switchboard--pr-branch-p (switchboard-session-branch (switchboard--act-session)))))
    ("a" switchboard--act-auto-fix :if switchboard--act-pr)
    ("x" switchboard--act-close :if (lambda () (switchboard--act-stage-p 'merged 'closed)))
    ("D" switchboard--act-magit :if (lambda () (fboundp 'magit-status-setup-buffer)))]
@@ -5178,6 +5212,7 @@ since `defvar-keymap' and `defface' keep existing values."
     (switchboard-prune-worktrees "Remove worktrees no session uses")
     (switchboard-diff "Its changes since you last looked; with C-u, its whole branch")
     (switchboard-act "What to do next with its work: review, fix, ship or close it")
+    (switchboard-open-pr "Open its pull request, or push it and open one")
     (switchboard-mark "Toggle its broadcast mark")
     (switchboard-unmark-all "Clear every broadcast mark")
     (switchboard-broadcast "Send text to every marked session")

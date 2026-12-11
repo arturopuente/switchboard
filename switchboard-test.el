@@ -1234,6 +1234,21 @@ from the session's own folder, and wait for git to be read."
       (switchboard--tick)
       (should-not switchboard--tick-timer))))
 
+(ert-deftest switchboard-test-open-pr-views-or-creates ()
+  (switchboard-test--with-session s
+    (let (ran)
+      (cl-letf (((symbol-function 'executable-find) (lambda (_) "/usr/bin/gh"))
+                ((symbol-function 'make-process)
+                 (lambda (&rest args) (push (plist-get args :command) ran) nil)))
+        (setf (switchboard-session-branch s) "main")
+        (should-error (switchboard-open-pr s) :type 'user-error)
+        (setf (switchboard-session-branch s) "fix")
+        (switchboard-open-pr s)
+        (should (string-match-p "git push -u origin HEAD && gh pr create --web" (car (last (car ran)))))
+        (setf (switchboard-session-pr s) '(:number 9 :state open))
+        (switchboard-open-pr s)
+        (should (equal (car ran) '("gh" "pr" "view" "--web" "9")))))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))

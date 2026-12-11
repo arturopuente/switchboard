@@ -36,7 +36,7 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 | APPROVED | Its pull request is approved, ready for you to merge |
 | MERGED, PR CLOSED | Its pull request was merged, or closed without merging |
 
-TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
+TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch. `o` opens the session's pull request in the browser, or if it has none, pushes its branch and opens GitHub's page to make one. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
 
 You're notified when a pull request's checks fail, a reviewer asks for changes, it conflicts, or it's approved or merged; `switchboard-notify` picks which. To have an idle agent fix its own pull request when its checks fail, changes are asked for or it conflicts, set `switchboard-auto-fix` to t or to a list of projects, or turn it on for one session with `.` then `a`. It gets three tries per pull request (`switchboard-auto-fix-tries`), and its row says FIX 1/3 while it works on one.
 
