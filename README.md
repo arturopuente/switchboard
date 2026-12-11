@@ -36,6 +36,8 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 | APPROVED | Its pull request is approved, ready for you to merge |
 | MERGED, PR CLOSED | Its pull request was merged, or closed without merging |
 
+TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
+
 While the agent works, a badge on its row shows the same thing. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
 
 Subagents a session starts are listed under it, each with the tool it's running. Sessions you aren't looking at show them as a bar instead, with one segment per agent. A subagent that needs permission turns its session to NEEDS YOU.
@@ -60,7 +62,7 @@ Optional:
 - `jq` keeps large hook payloads out of Emacs.
 - `terminal-notifier` makes notifications clickable. Without it they come from `osascript`, and clicking them does nothing.
 - `gh` shows pull request state, with its checks and reviews.
-- [magit](https://magit.vc), for `d` in the list.
+- [magit](https://magit.vc), for `D` in the list, and for `d` to show diffs in.
 - [evil-ghostel](https://melpa.org/#/evil-ghostel), if you use evil.
 
 ```sh

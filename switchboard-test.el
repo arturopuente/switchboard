@@ -1099,6 +1099,59 @@ from the session's own folder, and wait for git to be read."
       (should (eq switchboard--group 'status))
       (should (equal (caar (switchboard--groups)) 'failing)))))
 
+(ert-deftest switchboard-test-changes-are-to-review-until-you-look ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (setf (switchboard-session-cwd s) tree)
+      (let ((default-directory tree))
+        (with-temp-file "f" (insert "one\n"))
+        (switchboard-test--refresh s)
+        (should (switchboard-session-sig s))
+        (should (eq (switchboard--work-stage s) 'review))
+        (should (eq (switchboard--shown-status s) 'review))
+        (should (eq (switchboard--attention s) 'review))
+        ;; Looking at it remembers it, in a commit of its own.
+        (save-current-buffer (switchboard-diff s))
+        (should-not (switchboard--to-review-p s))
+        (should (string-match-p "one" (with-current-buffer "*switchboard-diff: heron*"
+                                         (buffer-string))))
+        (should (equal (switchboard--git tree "rev-parse" "refs/switchboard/seen/heron-0001")
+                       (plist-get (switchboard-session-seen s) :commit)))
+        ;; Committed, it's the same work.
+        (call-process "git" nil nil nil "add" "f")
+        (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-qm" "f")
+        (switchboard-test--refresh s)
+        (should (eq (switchboard--work-stage s) 'review)) ; a new commit to look at
+        (switchboard--mark-reviewed s)
+        (should (eq (switchboard--work-stage s) 'committed))
+        ;; More work: only the new part is shown.
+        (with-temp-file "g" (insert "two\n"))
+        (switchboard-test--refresh s)
+        (should (eq (switchboard--work-stage s) 'review))
+        (save-current-buffer (switchboard-diff s))
+        (let ((diff (with-current-buffer "*switchboard-diff: heron*" (buffer-string))))
+          (should (string-match-p "two" diff))
+          (should-not (string-match-p "one" diff)))
+        (should (equal (with-current-buffer "*switchboard-diff: heron*" default-directory) tree))
+        (kill-buffer "*switchboard-diff: heron*")))))
+
+(ert-deftest switchboard-test-asks-the-agent-about-its-work ()
+  (switchboard-test--with-session s
+    (let (sent)
+      (cl-letf (((symbol-function 'switchboard--send) (lambda (_ text) (push text sent))))
+        (setf (switchboard-session-branch s) "fix"
+              (switchboard-session-pr s) '(:number 9 :state open :checks failing :failed ("lint")))
+        (should-error (switchboard--ask s 'failing) :type 'user-error) ; no terminal
+        (setf (switchboard-session-buffer s) (generate-new-buffer " *switchboard-test*"))
+        (unwind-protect
+            (progn
+              (switchboard--ask s 'failing)
+              (should (string-match-p "#9 failed: lint" (car sent)))
+              (setf (switchboard-session-status s) 'working)
+              (should-error (switchboard--ask s 'failing) :type 'user-error)
+              (should (string-match-p "gh pr create" (switchboard--ask-text s 'committed))))
+          (kill-buffer (switchboard-session-buffer s)))))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))
