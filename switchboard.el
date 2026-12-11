@@ -224,7 +224,7 @@ nil notifies once."
                                    (:copier nil))
   id name title named harness root dir branch buffer
   (status 'ready) unread marked task detail tokens resume-id transcript changes pr
-  cwd reported worktree head agents
+  ahead cwd reported worktree head agents
   ;; A helper: who started it, and where it is in reporting back.
   parent keep report pending told held last-input heard stalled
   (changed (float-time)) (turn-start (float-time)))
@@ -1097,9 +1097,28 @@ Codex keeps these in an index of its own, not in the rollout."
           ;; A linked worktree's git dir isn't the repository's common one.
           "[ \"$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)\" !="
           " \"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)\" ]"
-          " && echo worktree")
+          " && echo worktree;"
+          ;; The base is $1, else the remote's default branch, else main or master.
+          " base=$1; [ -n \"$base\" ] || base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD);"
+          " for b in main master; do [ -n \"$base\" ] && break;"
+          " git rev-parse -q --verify \"refs/heads/$b\" >/dev/null && base=$b; done;"
+          " [ -n \"$base\" ] && echo \"ahead $(git rev-list --count \"$base..HEAD\" 2>/dev/null)\"")
   "One shell run that prints the branch (or \"@ COMMIT\" when detached),
-the diff, new files and whether it's a linked worktree, split by @@.")
+the diff, new files and whether it's a linked worktree, split by @@;
+then \"ahead N\": the commits HEAD has that its base, the script's
+argument, lacks.")
+
+(defun switchboard--base (s)
+  "The branch S's work goes into, or nil for the repository's default.
+A helper in a worktree of its own branches off its parent's branch."
+  (when-let* (((switchboard-session-worktree s))
+              (parent (switchboard--parent s)))
+    (switchboard-session-branch parent)))
+
+(defun switchboard--parse-ahead (output)
+  "The \"ahead N\" count in `switchboard--git-script' OUTPUT, or nil."
+  (and (string-match "^ahead \\([0-9]+\\)$" output)
+       (string-to-number (match-string 1 output))))
 
 (defun switchboard--branch-label (s)
   "What to show for S's branch: its name, or the commit it's detached at."
@@ -1121,7 +1140,8 @@ doesn't stall Emacs; asked again while it runs, it runs once more."
                  (make-process
                   :name "switchboard-git" :noquery t :connection-type 'pipe
                   :buffer (generate-new-buffer " *switchboard-git*")
-                  :command (list "sh" "-c" switchboard--git-script)
+                  :command (list "sh" "-c" switchboard--git-script "sh"
+                                 (or (switchboard--base s) ""))
                   :sentinel (lambda (proc _event)
                               (unless (process-live-p proc)
                                 (switchboard--git-done s proc))))
@@ -1170,6 +1190,10 @@ A turn can make dozens of edits; this reads git once per burst."
           (unless (eq worktree (switchboard-session-worktree s))
             (setf (switchboard-session-worktree s) worktree)
             (switchboard--save-soon)
+            (switchboard--schedule-render)))
+        (let ((ahead (switchboard--parse-ahead output)))
+          (unless (eql ahead (switchboard-session-ahead s))
+            (setf (switchboard-session-ahead s) ahead)
             (switchboard--schedule-render))))
       (switchboard--update-pr s)
       (when (process-get proc 'again)
@@ -1182,63 +1206,156 @@ switched in a shell, while no hook event comes.  nil never checks."
   :type '(choice (const :tag "Never" nil) natnum))
 
 (defvar switchboard--pr-procs (make-hash-table :test 'equal)
-  "Session id to the gh process looking up its branch's pull request.")
+  "Repository root to the gh process reading its pull requests.")
 
 (defvar switchboard--pr-checked (make-hash-table :test 'equal)
-  "Session id to (BRANCH . TIME) of its last pull request lookup.")
+  "Repository root to when its pull requests were last read.")
+
+(defvar switchboard--prs (make-hash-table :test 'equal)
+  "Repository root to its pull requests as last read: a hash table from
+head branch to the plist `switchboard--parse-prs' makes.")
+
+(defvar switchboard--pr-soon (make-hash-table :test 'equal)
+  "Repository root to the timer that reads its pull requests again soon,
+while a check on one of them is still running.")
+
+(defconst switchboard--pr-check-again 60
+  "Seconds between reads of a repository's pull requests while checks run.")
+
+(defconst switchboard--pr-jq
+  (concat "map({number, head: .headRefName, state, draft: .isDraft,"
+          " review: .reviewDecision, mergeable,"
+          " checks: [.statusCheckRollup[]? | {name: (.name // .context),"
+          " state: (if .status then (if .status == \"COMPLETED\" then .conclusion"
+          " else \"PENDING\" end) else .state end)}]})")
+  "Cuts gh's pull requests down to what Switchboard reads.  A check run
+has a status and, once completed, a conclusion; a commit status has a state.")
+
+(defun switchboard--checks-state (checks)
+  "`failing', `pending' or `passing', summing up CHECKS; nil if none."
+  (let ((states (mapcar (lambda (c) (alist-get 'state c)) checks)))
+    (cond ((null states) nil)
+          ((cl-intersection states '("FAILURE" "ERROR" "TIMED_OUT" "ACTION_REQUIRED"
+                                     "STARTUP_FAILURE")
+                            :test #'equal)
+           'failing)
+          ((cl-intersection states '("PENDING" "EXPECTED" "QUEUED" "IN_PROGRESS" "WAITING"
+                                     "REQUESTED")
+                            :test #'equal)
+           'pending)
+          (t 'passing))))
+
+(defun switchboard--parse-prs (json)
+  "Pull requests from gh's JSON, cut down by `switchboard--pr-jq', as a
+hash table from head branch to (:number N :state STATE :draft BOOL
+:review REVIEW :conflicts BOOL :checks CHECKS :failed NAMES).  STATE is
+`open', `merged' or `closed'; REVIEW `changes', `approved' or nil;
+CHECKS as `switchboard--checks-state' says.  The newest pull request
+from a branch wins, and gh lists the newest first."
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (pr (json-parse-string json :object-type 'alist :array-type 'list
+                                   :null-object nil :false-object nil))
+      (let ((head (alist-get 'head pr))
+            (checks (alist-get 'checks pr)))
+        (unless (gethash head table)
+          (puthash head
+                   (list :number (alist-get 'number pr)
+                         :state (intern (downcase (alist-get 'state pr)))
+                         :draft (alist-get 'draft pr)
+                         :review (pcase (alist-get 'review pr)
+                                   ("CHANGES_REQUESTED" 'changes) ("APPROVED" 'approved))
+                         :conflicts (equal (alist-get 'mergeable pr) "CONFLICTING")
+                         :checks (switchboard--checks-state checks)
+                         :failed (cl-loop for c in checks
+                                          when (member (alist-get 'state c)
+                                                       '("FAILURE" "ERROR" "TIMED_OUT"
+                                                         "ACTION_REQUIRED" "STARTUP_FAILURE"))
+                                          collect (alist-get 'name c)))
+                   table))))
+    table))
+
+(defun switchboard--pr-branch-p (branch)
+  "Non-nil if a pull request from BRANCH would be a session's own: not
+from main or master, whose pull requests aren't."
+  (and branch (not (member branch '("main" "master")))))
+
+(defun switchboard--apply-pr (s)
+  "Give S the pull request its repository's last read lists for its branch.
+A branch missing from it keeps what was known: gh lists only the newest
+pull requests, and an old one doesn't go away."
+  (let ((branch (switchboard-session-branch s)))
+    (if (not (switchboard--pr-branch-p branch))
+        (when (switchboard-session-pr s)
+          (setf (switchboard-session-pr s) nil)
+          (switchboard--schedule-render))
+      (when-let* ((table (gethash (switchboard-session-root s) switchboard--prs))
+                  (pr (gethash branch table))
+                  ((not (equal pr (switchboard-session-pr s)))))
+        (setf (switchboard-session-pr s) pr)
+        (switchboard--save-soon)
+        (switchboard--schedule-render)))))
 
 (defun switchboard--update-pr (s &optional force)
-  "Look up the pull request for S's branch with gh, in the background.
-Not more than once a minute per branch unless FORCE; never for main or
-master, whose pull requests aren't S's."
-  (let* ((id (switchboard-session-id s))
-         (branch (switchboard-session-branch s))
-         (checked (gethash id switchboard--pr-checked)))
-    (cond
-     ((or (null branch) (member branch '("main" "master")))
-      (when (switchboard-session-pr s)
-        (setf (switchboard-session-pr s) nil)
-        (switchboard--schedule-render)))
-     ((or (process-live-p (gethash id switchboard--pr-procs))
-          (not (executable-find "gh"))
-          (and (not force) (equal (car checked) branch)
-               (< (- (float-time) (cdr checked)) 60))))
-     (t
-      (puthash id (cons branch (float-time)) switchboard--pr-checked)
-      (let ((default-directory (switchboard--work-dir s)))
-        (puthash id
+  "Bring S's pull request up to date: from its repository's last read
+now, and from a new one if that's over a minute old, or FORCE."
+  (switchboard--apply-pr s)
+  (when (switchboard--pr-branch-p (switchboard-session-branch s))
+    (switchboard--read-prs (switchboard-session-root s) force)))
+
+(defun switchboard--read-prs (root &optional force)
+  "Read the pull requests of the repository at ROOT with one gh call, in
+the background, and give each of its sessions its own.  Not more than
+once a minute unless FORCE."
+  (let ((checked (gethash root switchboard--pr-checked)))
+    (unless (or (process-live-p (gethash root switchboard--pr-procs))
+                (not (executable-find "gh"))
+                (not (file-directory-p root))
+                (and (not force) checked (< (- (float-time) checked) 60)))
+      (puthash root (float-time) switchboard--pr-checked)
+      (let ((default-directory root))
+        (puthash root
                  (make-process
                   :name "switchboard-pr" :noquery t :connection-type 'pipe
                   :buffer (generate-new-buffer " *switchboard-pr*")
-                  ;; Dropped: a failed lookup only keeps what was known.
+                  ;; Dropped: a failed read only keeps what was known.
                   :stderr (make-pipe-process :name " *switchboard-pr-stderr*" :noquery t
                                              :filter #'ignore :sentinel #'ignore)
-                  :command (list "gh" "pr" "list" "--head" branch "--state" "all"
-                                 "--limit" "1" "--json" "number,state,isDraft")
+                  :command (list "gh" "pr" "list" "--state" "all" "--limit" "100"
+                                 "--json" (concat "number,headRefName,state,isDraft,"
+                                                  "reviewDecision,mergeable,statusCheckRollup")
+                                 "--jq" switchboard--pr-jq)
                   :sentinel (lambda (proc _event)
                               (unless (process-live-p proc)
-                                (switchboard--pr-done s branch proc))))
-                 switchboard--pr-procs))))))
+                                (switchboard--prs-done root proc))))
+                 switchboard--pr-procs)))))
 
-(defun switchboard--pr-done (s branch proc)
+(defun switchboard--prs-done (root proc)
   (let ((output (with-current-buffer (process-buffer proc) (buffer-string))))
     (kill-buffer (process-buffer proc))
-    (remhash (switchboard-session-id s) switchboard--pr-procs)
-    ;; A failed lookup (offline, not a GitHub repo) keeps what was known.
-    (when (and (memq s switchboard--sessions)
-               (eq (process-exit-status proc) 0)
-               (equal branch (switchboard-session-branch s)))
-      (let* ((found (car (ignore-errors
-                           (json-parse-string output :object-type 'alist :array-type 'list
-                                              :false-object nil))))
-             (pr (and found
-                      (list :number (alist-get 'number found)
-                            :state (intern (downcase (alist-get 'state found)))
-                            :draft (alist-get 'isDraft found)))))
-        (unless (equal pr (switchboard-session-pr s))
-          (setf (switchboard-session-pr s) pr)
-          (switchboard--save-soon)
-          (switchboard--schedule-render))))))
+    (remhash root switchboard--pr-procs)
+    ;; A failed read (offline, not a GitHub repo) keeps what was known.
+    (when-let* (((eq (process-exit-status proc) 0))
+                (table (ignore-errors (switchboard--parse-prs output))))
+      (puthash root table switchboard--prs)
+      (let ((sessions (cl-remove-if-not (lambda (s) (equal (switchboard-session-root s) root))
+                                        switchboard--sessions)))
+        (mapc #'switchboard--apply-pr sessions)
+        (switchboard--read-prs-again-soon root sessions)))))
+
+(defun switchboard--read-prs-again-soon (root sessions)
+  "While a check runs on one of SESSIONS' pull requests, read ROOT's
+again in a minute, not in `switchboard-pr-interval'."
+  (unless (gethash root switchboard--pr-soon)
+    (when (cl-find-if (lambda (s)
+                        (let ((pr (switchboard-session-pr s)))
+                          (and (eq (plist-get pr :state) 'open)
+                               (eq (plist-get pr :checks) 'pending))))
+                      sessions)
+      (puthash root (run-at-time switchboard--pr-check-again nil
+                                 (lambda ()
+                                   (remhash root switchboard--pr-soon)
+                                   (switchboard--read-prs root t)))
+               switchboard--pr-soon))))
 
 (defvar switchboard--pr-timer nil)
 

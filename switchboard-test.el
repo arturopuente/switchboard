@@ -29,6 +29,8 @@ recorded in `switchboard-test--notified'."
           (switchboard--git-timers (make-hash-table :test 'equal))
           (switchboard--pr-procs (make-hash-table :test 'equal))
           (switchboard--pr-checked (make-hash-table :test 'equal))
+          (switchboard--prs (make-hash-table :test 'equal))
+          (switchboard--pr-soon (make-hash-table :test 'equal))
           (switchboard--pending-agents (make-hash-table :test 'equal)))
      (cl-letf (((symbol-function 'switchboard--schedule-render) #'ignore)
                ((symbol-function 'switchboard--save-soon) #'ignore)
@@ -50,6 +52,7 @@ recorded in `switchboard-test--notified'."
                           (kill-buffer (process-buffer proc)))))
                     table))
          (maphash (lambda (_ timer) (cancel-timer timer)) switchboard--git-timers)
+         (maphash (lambda (_ timer) (cancel-timer timer)) switchboard--pr-soon)
          (delete-directory dir t)))))
 
 (defun switchboard-test--hook (event &optional payload)
@@ -898,6 +901,89 @@ from the session's own folder, and wait for git to be read."
           (should-error (switchboard-reopen entry) :type 'user-error)
           (switchboard-forget entry)
           (should-not (memq entry switchboard--recent)))))))
+
+(ert-deftest switchboard-test-counts-commits-ahead-of-the-base ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (should (eql (switchboard-session-ahead s) 0))     ; main, against itself
+      (setf (switchboard-session-cwd s) tree)
+      (let ((default-directory tree))
+        (dotimes (_ 2)
+          (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t"
+                        "commit" "-q" "--allow-empty" "-m" "work")))
+      (switchboard-test--refresh s)
+      (should (equal (switchboard-session-branch s) "fix"))
+      (should (eql (switchboard-session-ahead s) 2))
+      ;; A helper's base is its parent's branch.
+      (let ((parent (switchboard--session-create :id "wren-0002" :name "wren" :branch "fix")))
+        (push parent switchboard--sessions)
+        (setf (switchboard-session-parent s) "wren-0002")
+        (switchboard-test--refresh s)
+        (should (eql (switchboard-session-ahead s) 0))))))
+
+(defconst switchboard-test--prs-json
+  (json-serialize
+   (vector
+    '((number . 9) (head . "fix") (state . "OPEN") (draft . :false)
+      (review . "CHANGES_REQUESTED") (mergeable . "CONFLICTING")
+      (checks . [((name . "lint") (state . "SUCCESS")) ((name . "test/unit") (state . "FAILURE"))]))
+    '((number . 4) (head . "fix") (state . "CLOSED") (draft . :false) (review . "")
+      (mergeable . "UNKNOWN") (checks . []))
+    '((number . 8) (head . "other") (state . "OPEN") (draft . t) (review . "APPROVED")
+      (mergeable . "MERGEABLE") (checks . [((name . "ci") (state . "PENDING"))]))
+    '((number . 3) (head . "done") (state . "MERGED") (draft . :false) (review . :null)
+      (mergeable . "UNKNOWN") (checks . [((name . "ci") (state . "SUCCESS"))]))))
+  "What `switchboard--pr-jq' makes of gh's output for a repository.")
+
+(ert-deftest switchboard-test-parse-prs-reads-checks-and-reviews ()
+  (let ((table (switchboard--parse-prs switchboard-test--prs-json)))
+    ;; The newest pull request from a branch wins.
+    (should (equal (gethash "fix" table)
+                   '(:number 9 :state open :draft nil :review changes :conflicts t
+                     :checks failing :failed ("test/unit"))))
+    (should (equal (gethash "other" table)
+                   '(:number 8 :state open :draft t :review approved :conflicts nil
+                     :checks pending :failed nil)))
+    (should (equal (plist-get (gethash "done" table) :checks) 'passing))
+    (should (eq (plist-get (gethash "done" table) :state) 'merged))))
+
+(ert-deftest switchboard-test-one-pr-read-per-repository ()
+  (switchboard-test--with-session s
+    (let ((other (switchboard--session-create :id "wren-0002" :name "wren"
+                                              :root (switchboard-session-root s) :branch "other"))
+          (elsewhere (switchboard--session-create :id "kite-0003" :name "kite"
+                                                  :root "/elsewhere/" :branch "fix"))
+          (real-make-process (symbol-function 'make-process))
+          (runs 0))
+      (setf (switchboard-session-branch s) "fix")
+      (setq switchboard--sessions (list s other elsewhere))
+      (cl-letf (((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (cl-incf runs)
+                   (let ((proc (funcall real-make-process :name "switchboard-test-gh"
+                                        :buffer (plist-get args :buffer) :command '("true"))))
+                     (set-process-sentinel proc #'ignore)
+                     (with-current-buffer (plist-get args :buffer)
+                       (insert switchboard-test--prs-json))
+                     (while (process-live-p proc) (accept-process-output proc 0.05))
+                     (funcall (plist-get args :sentinel) proc "finished\n")
+                     proc)))
+                ((symbol-function 'executable-find) (lambda (_) "/usr/bin/gh")))
+        (switchboard--update-pr s)
+        (switchboard--update-pr other)                 ; read a moment ago
+        (should (= runs 1))
+        (should (eq (plist-get (switchboard-session-pr s) :checks) 'failing))
+        (should (eq (plist-get (switchboard-session-pr other) :review) 'approved))
+        (should-not (switchboard-session-pr elsewhere))  ; another repository
+        ;; Its check still runs: read again in a minute.
+        (should (gethash (switchboard-session-root s) switchboard--pr-soon))
+        ;; A branch the read doesn't list keeps what was known.
+        (setf (switchboard-session-branch other) "gone")
+        (switchboard--apply-pr other)
+        (should (eql (plist-get (switchboard-session-pr other) :number) 8))
+        (setf (switchboard-session-branch other) "main")
+        (switchboard--apply-pr other)
+        (should-not (switchboard-session-pr other))))))
 
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
