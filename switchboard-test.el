@@ -1288,16 +1288,12 @@ from the session's own folder, and wait for git to be read."
 
 (ert-deftest switchboard-test-third-line-for-a-branch-of-its-own ()
   (switchboard-test--with-session s
-    (let ((height (lambda () (image-property (get-text-property 0 'display
-                                                                (switchboard--row s 1 400 nil (switchboard--palette)))
-                                             :height)))
-          (svg-height (lambda ()
+    (let ((svg-height (lambda ()
                         (let ((data (plist-get (cdr (get-text-property
                                                      0 'display (switchboard--row s 1 400 nil (switchboard--palette))))
                                                :data)))
                           (string-to-number (progn (string-match "height=\"\\([0-9]+\\)\"" data)
                                                    (match-string 1 data)))))))
-      (ignore height)
       (setf (switchboard-session-branch s) "master")
       (should-not (switchboard--third-line-p s))
       (let ((two (funcall svg-height)))
