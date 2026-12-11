@@ -1286,6 +1286,28 @@ from the session's own folder, and wait for git to be read."
     (should (equal (switchboard--row-branch-label s) "#8735"))
     (should (switchboard--terminal-header s 800 (switchboard--palette)))))
 
+(ert-deftest switchboard-test-third-line-for-a-branch-of-its-own ()
+  (switchboard-test--with-session s
+    (let ((height (lambda () (image-property (get-text-property 0 'display
+                                                                (switchboard--row s 1 400 nil (switchboard--palette)))
+                                             :height)))
+          (svg-height (lambda ()
+                        (let ((data (plist-get (cdr (get-text-property
+                                                     0 'display (switchboard--row s 1 400 nil (switchboard--palette))))
+                                               :data)))
+                          (string-to-number (progn (string-match "height=\"\\([0-9]+\\)\"" data)
+                                                   (match-string 1 data)))))))
+      (ignore height)
+      (setf (switchboard-session-branch s) "master")
+      (should-not (switchboard--third-line-p s))
+      (let ((two (funcall svg-height)))
+        (setf (switchboard-session-branch s) "fix"
+              (switchboard-session-pr s) '(:number 8735 :state open :draft t))
+        (should (switchboard--third-line-p s))
+        (should (> (funcall svg-height) two))
+        (let ((switchboard-compact t))
+          (should-not (switchboard--third-line-p s)))))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))

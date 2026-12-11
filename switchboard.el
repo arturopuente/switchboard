@@ -3183,19 +3183,29 @@ or `closed'."
          (_ (funcall path "M11.5 10.6 V6 Q11.5 3.5 9 3.5 H8.2")
             (funcall path "M9.8 1.8 L8.1 3.5 L9.8 5.2")))))))
 
+(defun switchboard--pr-color (s pal)
+  "The color of S's pull request: its state's, and while it's open, its
+checks' or review's if they want something."
+  (pcase (switchboard--pr-state s)
+    ('open (switchboard--color (pcase (switchboard--work-stage s)
+                                 ((and stage (or 'failing 'changes 'conflicts 'pending))
+                                  (intern (format "switchboard-%s" stage)))
+                                 (_ 'switchboard-ready))))
+    ('merged (switchboard--color 'switchboard-merged))
+    ('closed (switchboard--color 'switchboard-error))
+    (_ (plist-get pal :dim))))
+
 (defun switchboard--draw-branch-icon (svg s x cy size pal)
   "S's branch icon at X, centered on CY: its pull request's state, colored."
-  (let ((state (switchboard--pr-state s)))
-    (switchboard--draw-pr-icon
-     svg (or state 'branch) x cy size
-     (pcase state
-       ('open (switchboard--color (pcase (switchboard--work-stage s)
-                                    ((and stage (or 'failing 'changes 'conflicts 'pending))
-                                     (intern (format "switchboard-%s" stage)))
-                                    (_ 'switchboard-ready))))
-       ('merged (switchboard--color 'switchboard-merged))
-       ('closed (switchboard--color 'switchboard-error))
-       (_ (plist-get pal :dim))))))
+  (switchboard--draw-pr-icon svg (or (switchboard--pr-state s) 'branch) x cy size
+                             (switchboard--pr-color s pal)))
+
+(defun switchboard--third-line-p (s)
+  "Non-nil if S's row has a third line, for where its work lives: it has a
+pull request, or a branch of its own."
+  (and (not switchboard-compact)
+       (or (switchboard-session-pr s)
+           (switchboard--pr-branch-p (switchboard-session-branch s)))))
 
 (defun switchboard--draw-badge (svg s x y size pal)
   "The cc/cx/pi tag with its left edge at X; return its width."
@@ -3443,13 +3453,16 @@ has focus; another session on screen (in a split) only gets an outline."
          (color (switchboard--color (switchboard--face s)))
          (l1 (round (* 1.6 fs)))
          (l2 (if switchboard-compact 0 (round (* 1.45 fs))))
+         (third (switchboard--third-line-p s))
+         (l3 (if third (round (* 1.35 fs)) 0))
          ;; Subagents without a line each get a bar along the bottom.
          (bar (and (or (switchboard-session-agents s) (switchboard--nested-helpers s))
                    (not (switchboard--agents-expanded-p s))))
          (bar-h (if bar (round (* 0.8 fs)) 0))
-         (h (+ l1 l2 bar-h (if switchboard-compact 2 6)))
+         (h (+ l1 l2 l3 bar-h (if switchboard-compact 2 6)))
          (y1 (+ 2 (/ (+ l1 (* 0.7 fs)) 2)))
          (y2 (+ l1 (/ (+ l2 (* 0.7 sub)) 2)))
+         (y3 (+ l1 l2 -2 (/ (+ l3 (* 0.7 sub)) 2)))
          (chip-h (round (* 1.15 fs)))
          (chip-w (round (* 1.55 fs)))
          (chip-x 28)
@@ -3505,10 +3518,10 @@ has focus; another session on screen (in a split) only gets an outline."
                                   (or (switchboard-session-detail h) "")))
                         "")))
              (changes-w (switchboard--changes-width s small))
-             (work-w (switchboard--work-badge-width s small))
+             (work-w (if third 0 (switchboard--work-badge-width s small)))
              (icon-w (round (* 0.9 small)))
              (wt-w (if (switchboard-session-worktree s) (+ icon-w 4) 0))
-             (branch (and (switchboard--branch-label s)
+             (branch (and (not third) (switchboard--branch-label s)
                           (switchboard--clip (switchboard--row-branch-label s)
                                              small (- (* (if (string-empty-p text) 1 0.4)
                                                          (- age-x text-x changes-w work-w))
@@ -3528,12 +3541,42 @@ has focus; another session on screen (in a split) only gets an outline."
               (when (switchboard-session-worktree s)
                 (switchboard--draw-pr-icon svg 'worktree (- icon-x wt-w) (- y2 (* 0.35 small))
                                            icon-w (plist-get pal :dim))))))
-        (switchboard--draw-work-badge svg s (- branch-x (if branch 8 0)) y2 small)
-        (switchboard--draw-changes svg s age-x y2 small)))
+        (unless third
+          (switchboard--draw-work-badge svg s (- branch-x (if branch 8 0)) y2 small))
+        (switchboard--draw-changes svg s age-x y2 small)
+        (when third
+          (switchboard--draw-where svg s name-x age-x y3 small pal))))
     (when bar
       (switchboard--draw-agent-bar svg (switchboard--bar-agents s) name-x age-x
-                                   (+ l1 l2 (/ bar-h 2.0) 1) fs))
+                                   (+ l1 l2 l3 (/ bar-h 2.0) 1) fs))
     (switchboard--image svg)))
+
+(defun switchboard--draw-where (svg s x0 x1 y size pal)
+  "Draw S's third line from X0 to X1 on baseline Y: its worktree and branch
+on the left, its pull request and work badge on the right."
+  (let* ((dim (plist-get pal :dim))
+         (icon-w (round (* 0.9 size)))
+         (cy (- y (* 0.35 size)))
+         (x x1))
+    ;; From the right: the badge, the pull request, its icon.
+    (when (switchboard--work-badge s)
+      (switchboard--draw-work-badge svg s x y size)
+      (setq x (- x (switchboard--work-badge-width s size))))
+    (when-let* ((pr (switchboard--pr-label s)))
+      (switchboard--svg-text svg pr x y size (switchboard--pr-color s pal)
+                             :text-anchor "end" :font-weight "bold")
+      (setq x (- x (switchboard--text-width pr size) 5 icon-w))
+      (switchboard--draw-branch-icon svg s x cy icon-w pal)
+      (setq x (- x 12)))
+    ;; From the left: the worktree, the branch, cut to what's left.
+    (let ((lx x0))
+      (when (switchboard-session-worktree s)
+        (switchboard--draw-pr-icon svg 'worktree lx cy icon-w dim)
+        (setq lx (+ lx icon-w 4)))
+      (when-let* ((branch (switchboard--branch-label s)))
+        (switchboard--draw-pr-icon svg 'branch lx cy icon-w dim)
+        (setq lx (+ lx icon-w 5))
+        (switchboard--svg-text svg (switchboard--clip branch size (- x lx)) lx y size dim)))))
 
 (defun switchboard--ago (time)
   (let ((sec (floor (- (float-time) time))))
