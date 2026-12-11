@@ -71,3 +71,6 @@ emacsclient -s sbshots --eval '(shots-scene-stages)'
 | `review` | `d`'s diff of what a session changed since you last looked, in a real repository |
 | `next-step` | The `.` menu on a session whose checks failed |
 | `auto-fix` | A session fixing its failed checks on its own, with the request Switchboard typed in |
+| `menubar` | The menu bar icon working, with a pull request to fix, and with sessions that need you, as `menubar-STATE.png`; and its menu, as `menubar-menu.png`. Light only: the menu bar follows macOS, not Emacs |
+
+For `menubar`, the scene starts Switchboard's real menu bar app, which Emacs builds into `SHOTS_WORK` first; you'll see a second penguin in your menu bar while it runs. macOS draws every menu bar icon in one window, so the app can't be captured by its window: for the screenshots, it also reads two lines Emacs never sends. `menu` opens its menu as a click would, and `frame` writes on stderr where its icon is, which `shoot.sh` captures. The icon's look follows your menu bar's, which depends on your wallpaper.

@@ -170,4 +170,36 @@
     (setf (switchboard-session-ahead newt) 1)
     (switchboard--render)))
 
+;;;; The menu bar app
+;; Its icon in three states, and its menu.  No terminals: the app only sees
+;; the list's sessions.  shoot.sh starts it with `switchboard-menubar-mode'.
+
+(defun shots-menubar (sessions)
+  (shots-reset)
+  (setq switchboard--sessions sessions)
+  (switchboard--render))
+
+(defun shots-menubar-working ()
+  "Blue: sessions at work, none needing you."
+  (shots-menubar
+   (list (shots-mk "heron" "Rate limit login" 'claude 'working :project "storefront")
+         (shots-mk "wolf" "Paginate orders" 'claude 'agents :project "orders-api")
+         (shots-mk "swan" "Remove old invoices flag" 'claude 'ready :project "billing"))))
+
+(defun shots-menubar-to-fix ()
+  "Red belly: a pull request whose checks failed."
+  (shots-menubar
+   (list (shots-mk "heron" "Rate limit login" 'claude 'working :project "storefront")
+         (shots-mk "lark" "Upgrade to React 19" 'codex 'ready :project "storefront" :branch "sb/lark"
+                   :pr '(:number 412 :state open :checks failing :failed ("test/unit"))))))
+
+(defun shots-menubar-needs-you ()
+  "All red, with how many need you or errored."
+  (shots-menubar (shots-overview-sessions)))
+
+(defun shots-menubar-menu ()
+  "Its menu, open on the overview's sessions."
+  (shots-menubar-needs-you)
+  (process-send-string switchboard--menubar-proc "menu\n"))
+
 ;;; scenes.el ends here
