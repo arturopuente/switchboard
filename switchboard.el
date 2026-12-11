@@ -209,6 +209,28 @@ nil notifies once."
 (defface switchboard-committed
   '((((background light)) :foreground "#a14800") (t :foreground "#f0a35e"))
   "Work committed ahead of its base, with no pull request yet.")
+(defface switchboard-open '((t :inherit switchboard-pending))
+  "Work whose pull request is open, with nothing running or asked of it.")
+(defface switchboard-draft '((t :inherit shadow))
+  "Work whose pull request is a draft.")
+(defface switchboard-closed '((t :inherit shadow))
+  "Work whose pull request was closed without merging.")
+(defface switchboard-row-failing '((t :inherit switchboard-row-error))
+  "Row background for work whose checks failed.")
+(defface switchboard-row-changes '((t :inherit switchboard-row-waiting))
+  "Row background for work a reviewer asked changes for.")
+(defface switchboard-row-conflicts '((t :inherit switchboard-row-error))
+  "Row background for work that conflicts with its base.")
+(defface switchboard-row-pending
+  '((((background light)) :background "#e8edf2" :extend t) (t :background "#1a2633" :extend t))
+  "Row background for work waiting on checks or a review.")
+(defface switchboard-row-open '((t :inherit switchboard-row-pending))
+  "Row background for work whose pull request is open.")
+(defface switchboard-row-approved '((t :inherit switchboard-row-ready))
+  "Row background for work whose pull request was approved.")
+(defface switchboard-row-committed
+  '((((background light)) :background "#fdebd6" :extend t) (t :background "#33240f" :extend t))
+  "Row background for work committed with no pull request.")
 (defface switchboard-row-merged
   '((((background light)) :background "#eee6fa" :extend t) (t :background "#251c38" :extend t))
   "Row background for sessions whose pull request was merged.")
@@ -2521,18 +2543,38 @@ are no sessions to ask."
 
 ;;; The list
 
-(defvar switchboard--group 'project "Group the list by `project' or `status'.")
+(defvar switchboard--group 'project
+  "Group the list by `project', `stage' (whose move it is) or `status'.")
 (defvar switchboard--folded nil "Group keys that are folded.")
 (defvar switchboard--filter nil "Only list sessions matching this string.")
 (defvar switchboard--render-timer nil)
 (defvar switchboard--tick-timer nil)
 
 (defconst switchboard--status-order
-  '(waiting error stopped unread working agents ready merged paused exited))
+  '(waiting error failing changes conflicts stopped unread approved committed working agents
+    pending open draft ready merged closed paused exited))
 (defconst switchboard--status-titles
-  '((waiting . "Needs you") (error . "Errored") (stopped . "Stopped") (unread . "Finished")
-    (working . "Working") (agents . "Waiting on agents") (ready . "Ready") (merged . "Merged") (paused . "Paused")
-    (exited . "Exited")))
+  '((waiting . "Needs you") (error . "Errored") (failing . "Checks failed")
+    (changes . "Changes requested") (conflicts . "Conflicts") (stopped . "Stopped")
+    (unread . "Finished") (approved . "Approved") (committed . "Committed, no pull request")
+    (working . "Working") (agents . "Waiting on agents") (pending . "Checks running")
+    (open . "Pull request open") (draft . "Draft pull request") (ready . "Ready")
+    (merged . "Merged") (closed . "Closed") (paused . "Paused") (exited . "Exited")))
+
+(defconst switchboard--stages
+  '((yours . "Yours") (theirs . "Waiting on others") (agent . "Agent's turn")
+    (idle . "Idle") (done . "Done") (off . "Paused or exited"))
+  "The groups of the list by stage: whose move it is, in order.")
+
+(defun switchboard--stage-key (s)
+  "Whose move it is in S, as a key of `switchboard--stages'."
+  (pcase (switchboard--status-key s)
+    ((or 'waiting 'error 'stopped 'unread 'failing 'changes 'conflicts 'approved 'committed) 'yours)
+    ((or 'pending 'open 'draft) 'theirs)
+    ((or 'working 'agents) 'agent)
+    ('ready 'idle)
+    ((or 'merged 'closed) 'done)
+    (_ 'off)))
 
 (defun switchboard--pr-state (s)
   "The state of S's branch's pull request, nil if none.
@@ -2620,16 +2662,23 @@ you, or if none do, those whose work went wrong in the first way any did."
   "The header pill S counts under: its status's, unless it's idle and its
 work needs you, which goes under `fix', `committed' or `approved'."
   (let ((key (switchboard--status-key s)))
-    (if (memq key '(ready unread))
-        (pcase (switchboard--attention s)
-          ((or 'failing 'changes 'conflicts) 'fix)
-          ((and k (or 'committed 'approved)) k)
-          (_ key))
-      key)))
+    (pcase key
+      ((or 'failing 'changes 'conflicts) 'fix)
+      ((or 'pending 'open 'draft) 'pending)
+      ('closed 'ready)
+      ((or 'ready 'unread)
+       (pcase (switchboard--attention s)
+         ((or 'failing 'changes 'conflicts) 'fix)
+         ((and k (or 'committed 'approved)) k)
+         (_ key)))
+      (_ key))))
 
 (defun switchboard--work-badge (s)
-  "The badge S's row shows for its work, as (TEXT . FACE), or nil."
-  (pcase (switchboard--work-stage s)
+  "The badge S's row shows for its work, as (TEXT . FACE), or nil.
+None when its label already says it, but for the commits' count."
+  (pcase (let ((stage (switchboard--work-stage s)))
+           (and (or (eq stage 'committed) (not (eq stage (switchboard--shown-status s))))
+                stage))
     ('failing '("✗ CI" . switchboard-failing))
     ('pending '("○ CI" . switchboard-pending))
     ('changes '("↺ changes" . switchboard-changes))
@@ -2638,17 +2687,16 @@ work needs you, which goes under `fix', `committed' or `approved'."
     ('committed (cons (format "↑%d" (switchboard-session-ahead s)) 'switchboard-committed))))
 
 (defun switchboard--shown-status (s)
-  "S's status as the list shows it: `merged' once its pull request is,
-while it's idle; a turn that needs you still shows.  An exited or paused
-session keeps its status, and its label adds MERGED.  A helper needing
-you shows on its parent too, which may be collapsed over it."
+  "S's status as the list shows it: while it's idle and you've seen its
+turn, its work's stage, from `switchboard--work-stage', if it has one; a
+turn that needs you still shows.  An exited or paused session keeps its
+status, and its label adds the stage, if it's one for you.  A helper
+needing you shows on its parent too, which may be collapsed over it."
   (let ((status (switchboard-session-status s)))
     (cond ((and (memq status '(working agents ready)) (switchboard--helper-needing-you s))
            'waiting)
-          ((and (eq status 'ready)
-                (not (switchboard-session-unread s))
-                (eq (switchboard--pr-state s) 'merged))
-           'merged)
+          ((and (eq status 'ready) (not (switchboard-session-unread s)))
+           (or (switchboard--work-stage s) status))
           (t status))))
 
 (defun switchboard--status-key (s)
@@ -2662,22 +2710,39 @@ you shows on its parent too, which may be collapsed over it."
 (defun switchboard--agents-count (n)
   (format "%d AGENT%s" n (if (= n 1) "" "S")))
 
+(defconst switchboard--stage-labels
+  '((failing . "CHECKS FAILED") (changes . "CHANGES REQUESTED") (conflicts . "CONFLICTS")
+    (pending . "CHECKS RUNNING") (approved . "APPROVED") (draft . "DRAFT PR") (open . "PR OPEN")
+    (committed . "COMMITTED") (merged . "MERGED") (closed . "PR CLOSED"))
+  "What a row's label says for each work stage.")
+
 (defun switchboard--label-parts (s)
   "S's label as ((TEXT . FACE) ...): its status, how many subagents it
-has running, and for an exited or paused session whose pull request was
-merged, \" | \" and MERGED too."
+has running, and for an exited or paused session whose work stands
+somewhere for you (failed, merged...), \" | \" and that too."
   (let* ((agents (+ (switchboard--live-agents s) (switchboard--live-helpers s)))
-         (status (pcase (switchboard--shown-status s)
+         (shown (switchboard--shown-status s))
+         (stage (switchboard--work-stage s))
+         (status (pcase shown
                   ('working "WORKING") ('waiting "NEEDS YOU") ('error "ERROR")
                   ('agents (concat "WAITING ON " (switchboard--agents-count agents)))
-                  ('stopped "STOPPED") ('paused "PAUSED") ('exited "EXITED") ('merged "MERGED")
+                  ('stopped "STOPPED") ('paused "PAUSED") ('exited "EXITED")
+                  ((pred (lambda (k) (assq k switchboard--stage-labels)))
+                   (alist-get shown switchboard--stage-labels))
                   (_ (if (switchboard-session-unread s) "READY · NEW" "READY")))))
     (cons (cons status (switchboard--face s))
           (if (and (> agents 0) (memq (switchboard-session-status s) '(working waiting stopped)))
               `((" · " . shadow) (,(switchboard--agents-count agents) . switchboard-working))
           (and (memq (switchboard-session-status s) '(exited paused))
-               (eq (switchboard--pr-state s) 'merged)
-               '((" | " . shadow) ("MERGED" . switchboard-merged)))))))
+               (memq stage '(failing changes conflicts approved merged))
+               `((" | " . shadow)
+                 (,(alist-get stage switchboard--stage-labels)
+                  . ,(intern (format "switchboard-%s" stage)))))))))
+
+(defun switchboard--stage-detail (s)
+  "What the row says beside its stage: the checks that failed."
+  (when (eq (switchboard--shown-status s) 'failing)
+    (string-join (plist-get (switchboard-session-pr s) :failed) ", ")))
 
 (defun switchboard--label (s)
   (mapconcat #'car (switchboard--label-parts s)))
@@ -2735,12 +2800,25 @@ merged, \" | \" and MERGED too."
   (let ((sessions (cl-remove-if-not #'switchboard--matches-p
                                     ;; Helpers are drawn under their parents.
                                     (cl-remove-if #'switchboard--nested-p switchboard--sessions))))
-    (if (eq switchboard--group 'status)
-        (cl-loop for key in switchboard--status-order
-                 for members = (cl-remove-if-not (lambda (s) (eq (switchboard--status-key s) key))
-                                                 sessions)
-                 when members
-                 collect (cons key (cons (alist-get key switchboard--status-titles) members)))
+    (pcase switchboard--group
+      ('status
+       (cl-loop for key in switchboard--status-order
+                for members = (cl-remove-if-not (lambda (s) (eq (switchboard--status-key s) key))
+                                                sessions)
+                when members
+                collect (cons key (cons (alist-get key switchboard--status-titles) members))))
+      ('stage
+       (cl-loop for (key . title) in switchboard--stages
+                for members = (cl-remove-if-not (lambda (s) (eq (switchboard--stage-key s) key))
+                                                sessions)
+                when members
+                ;; Most urgent first, as n goes through them.
+                collect (cons key (cons title (cl-stable-sort
+                                               members #'<
+                                               :key (lambda (s)
+                                                      (cl-position (switchboard--status-key s)
+                                                                   switchboard--status-order)))))))
+      (_
       (let (groups)
         (dolist (s sessions)
           (let* ((key (switchboard--project s))
@@ -2753,7 +2831,7 @@ merged, \" | \" and MERGED too."
         (cl-stable-sort (nreverse groups) #'<
                         :key (lambda (g) (or (cl-position (car g) switchboard--group-order
                                                           :test #'equal)
-                                             most-positive-fixnum)))))))
+                                             most-positive-fixnum))))))))
 
 (defun switchboard--shown-p (key s)
   "Folded groups still show sessions that need you or errored."
@@ -2888,8 +2966,9 @@ add up to hundreds of megabytes."
   "The status square: filled, or outlined for a READY you've seen."
   (let* ((status (switchboard--shown-status s))
          (color (switchboard--color (switchboard--face s)))
-         ;; Outlined: idle, or WAITING ON AGENTS, whose turn is over too.
-         (outline (or (eq status 'agents)
+         ;; Outlined: idle, or WAITING ON AGENTS, whose turn is over too, or
+         ;; waiting on someone else's move.
+         (outline (or (memq status '(agents pending open draft closed))
                       (and (memq status '(ready paused exited))
                            (not (switchboard-session-unread s)))))
          (ink (if outline color (plist-get pal :paper)))
@@ -2915,6 +2994,14 @@ add up to hundreds of megabytes."
            (svg-rectangle svg bx (- cy (/ bar-h 2)) bar-w bar-h :rx 0.5 :fill color))))
       ('exited (funcall glyph "×"))
       ('merged (switchboard--draw-pr-icon svg 'merged (- cx (* 0.4 h)) cy (* 0.8 h) ink))
+      ((or 'open 'draft 'closed)
+       (switchboard--draw-pr-icon svg status (- cx (* 0.4 h)) cy (* 0.8 h) ink))
+      ('failing (funcall glyph "✗"))
+      ('changes (funcall glyph "↺"))
+      ('conflicts (funcall glyph "≠"))
+      ('pending (funcall glyph "○"))
+      ('approved (funcall glyph "✓"))
+      ('committed (funcall glyph "↑"))
       (_ (if (switchboard-session-unread s)
              (funcall glyph "✓")
            (svg-circle svg cx cy 2 :fill color))))))
@@ -3020,9 +3107,9 @@ or `closed'."
 
 (defun switchboard--row-tint (s pal)
   "The background S's status gives its row."
-  (let ((status (switchboard--shown-status s)))
-    (if (memq status '(waiting error stopped working agents ready merged))
-        (switchboard--color (intern (format "switchboard-row-%s" status)) t)
+  (let ((face (intern (format "switchboard-row-%s" (switchboard--shown-status s)))))
+    (if (facep face)
+        (switchboard--color face t)
       (plist-get pal :bg))))
 
 (defun switchboard--on-screen-p (s)
@@ -3227,7 +3314,7 @@ has focus; another session on screen (in a split) only gets an outline."
          (badge-x (- tokens-x (switchboard--text-width "000k" small) 10
                      (+ 8 (switchboard--text-width "cc" small))))
          (shown (switchboard--on-screen-p s))
-         (name-face (cond ((memq status '(waiting error stopped)) color)
+         (name-face (cond ((memq status '(waiting error stopped failing changes conflicts)) color)
                           (t (plist-get pal :fg))))
          (svg (svg-create width h)))
     ;; Each row is a rounded card in its status's tint, on the plain
@@ -3267,6 +3354,7 @@ has focus; another session on screen (in a split) only gets an outline."
              (text (string-replace
                     "\n" " "
                     (or (switchboard-session-detail s)
+                        (switchboard--stage-detail s)
                         (when-let* ((h (switchboard--helper-needing-you s)))
                           (format "%s · %s" (switchboard--title h)
                                   (or (switchboard-session-detail h) "")))
@@ -3446,6 +3534,7 @@ FOCUSED means the list's window is selected."
                                  switchboard-working "working" "◐")
                                 (,(+ (funcall count 'ready) (funcall count 'unread))
                                  switchboard-ready "ready" "✓")
+                                (,(funcall count 'pending) switchboard-pending "in review" "○")
                                 (,(funcall count 'approved) switchboard-approved "approved" "✓")
                                 (,(funcall count 'committed) switchboard-committed "no PR" "↑")
                                 (,(funcall count 'merged) switchboard-merged "merged" "◆")))))
@@ -4552,9 +4641,10 @@ On a recently closed one, reopen it."
   (interactive)
   (let ((key (or (get-text-property (point) 'switchboard-group)
                  (let ((s (switchboard--at-point)))
-                   (if (eq switchboard--group 'status)
-                       (switchboard--status-key s)
-                     (switchboard--project s))))))
+                   (pcase switchboard--group
+                     ('status (switchboard--status-key s))
+                     ('stage (switchboard--stage-key s))
+                     (_ (switchboard--project s)))))))
     (setq switchboard--folded (if (member key switchboard--folded)
                                   (delete key switchboard--folded)
                                 (cons key switchboard--folded)))
@@ -4568,7 +4658,7 @@ On a recently closed one, reopen it."
   "Move the project group at point N places down the list (up if negative)."
   (interactive "p")
   (unless (eq switchboard--group 'project)
-    (user-error "Groups by status keep their order; t groups by project"))
+    (user-error "Groups by stage or status keep their order; t groups by project"))
   (when (or (eq (get-text-property (point) 'switchboard-group) 'recent)
             (get-text-property (point) 'switchboard-recent))
     (user-error "Recently closed sessions stay at the bottom"))
@@ -4590,10 +4680,11 @@ On a recently closed one, reopen it."
   (switchboard-move-group-down (- (or n 1))))
 
 (defun switchboard-toggle-grouping ()
-  "Group the list by project or by status."
+  "Group the list by project, then by stage (whose move it is), then by status."
   (interactive)
-  (setq switchboard--group (if (eq switchboard--group 'project) 'status 'project)
+  (setq switchboard--group (pcase switchboard--group ('project 'stage) ('stage 'status) (_ 'project))
         switchboard--folded nil)
+  (message "Grouped by %s" switchboard--group)
   (switchboard--render))
 
 (defun switchboard-toggle-compact ()
@@ -4705,7 +4796,7 @@ since `defvar-keymap' and `defface' keep existing values."
     (switchboard-fold "Fold or unfold the group at point")
     (switchboard-move-group-up "Move its group up the list")
     (switchboard-move-group-down "Move its group down the list")
-    (switchboard-toggle-grouping "Group by project or by status")
+    (switchboard-toggle-grouping "Group by project, stage or status")
     (switchboard-toggle-compact "One- or two-line rows")
     (switchboard-refresh "Redraw")
     (switchboard-help "This help")

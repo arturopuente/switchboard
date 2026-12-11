@@ -23,6 +23,21 @@ The screenshots show sample data, with Emacs's built-in Modus themes.
 | READY | It finished and waits for your next prompt |
 | EXITED | The process is gone; `r` resumes it |
 
+Once you've seen a turn, an idle session shows where its work stands instead of READY:
+
+| Status | Meaning |
+| --- | --- |
+| COMMITTED | Its branch has commits its base lacks, and no pull request |
+| PR OPEN, DRAFT PR | Its pull request is open, with nothing running or asked of it |
+| CHECKS RUNNING | Checks are running on its pull request |
+| CHECKS FAILED | A check failed; the row names it |
+| CHANGES REQUESTED | A reviewer asked for changes |
+| CONFLICTS | Its pull request conflicts with its base |
+| APPROVED | Its pull request is approved, ready for you to merge |
+| MERGED, PR CLOSED | Its pull request was merged, or closed without merging |
+
+While the agent works, a badge on its row shows the same thing. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
+
 Subagents a session starts are listed under it, each with the tool it's running. Sessions you aren't looking at show them as a bar instead, with one segment per agent. A subagent that needs permission turns its session to NEEDS YOU.
 
 ![A session with four subagents listed under it, one asking for permission, above a session showing its subagents as a bar](docs/screenshots/subagents.png)
@@ -44,7 +59,7 @@ Optional:
 
 - `jq` keeps large hook payloads out of Emacs.
 - `terminal-notifier` makes notifications clickable. Without it they come from `osascript`, and clicking them does nothing.
-- `gh` shows pull request state.
+- `gh` shows pull request state, with its checks and reviews.
 - [magit](https://magit.vc), for `d` in the list.
 - [evil-ghostel](https://melpa.org/#/evil-ghostel), if you use evil.
 
@@ -169,7 +184,7 @@ Switchboard changes how it starts each agent. These changes apply only to sessio
 
 **Helpers.** Because of this, an agent can start other agents on its own, and under Claude Code it won't ask you first. Helpers can start helpers one level down, and a session and its helpers can have 10 running at once. Permission prompts still come to you, because `sb send` refuses to answer them.
 
-**Your data.** Hook events go from the agent to Emacs on your machine. Switchboard itself sends nothing elsewhere, except that `gh` asks GitHub about each session's pull request if you have it installed.
+**Your data.** Hook events go from the agent to Emacs on your machine. Switchboard itself sends nothing elsewhere, except that `gh` asks GitHub about each project's pull requests if you have it installed.
 
 ## Tests
 

@@ -443,7 +443,8 @@ recorded in `switchboard-test--notified'."
     (setf (switchboard-session-unread s) nil
           (switchboard-session-pr s) '(:number 7 :state open :draft t))
     (should (eq (switchboard--pr-state s) 'draft))
-    (should (eq (switchboard--shown-status s) 'ready))))
+    (should (eq (switchboard--shown-status s) 'draft))
+    (should (equal (switchboard--label s) "DRAFT PR"))))
 
 (ert-deftest switchboard-test-new-branch-drops-the-old-pull-request ()
   (switchboard-test--with-session s
@@ -1036,7 +1037,7 @@ from the session's own folder, and wait for git to be read."
       (should (eq (switchboard--pill-key failed) 'fix))
       (should (eq (switchboard--pill-key committed) 'committed))
       (should (eq (switchboard--pill-key merged) 'merged))
-      (should (eq (switchboard--pill-key quiet) 'ready))
+      (should (eq (switchboard--pill-key quiet) 'pending))
       (should (equal (switchboard--attention-text failed) "checks failed on #1"))
       (should (switchboard--header 400 (switchboard--palette)))
       (should (switchboard--banner 'failing (list failed) 400 (switchboard--palette))))))
@@ -1044,12 +1045,59 @@ from the session's own folder, and wait for git to be read."
 (ert-deftest switchboard-test-row-draws-a-work-badge ()
   (switchboard-test--with-session s
     (setf (switchboard-session-branch s) "sb/heron"
+          (switchboard-session-status s) 'working
           (switchboard-session-pr s) '(:number 9 :state open :checks failing))
     (should (equal (switchboard--work-badge s) '("✗ CI" . switchboard-failing)))
     (let ((row (switchboard--row s 1 400 nil (switchboard--palette))))
       (should (string-match-p "&#10007; CI" (format "%S" (get-text-property 0 'display row)))))
+    ;; Idle, its label says it instead.
+    (setf (switchboard-session-status s) 'ready)
+    (should-not (switchboard--work-badge s))
+    (should (equal (switchboard--label s) "CHECKS FAILED"))
     (setf (switchboard-session-pr s) nil (switchboard-session-ahead s) 3)
+    (should (equal (switchboard--label s) "COMMITTED"))
     (should (equal (car (switchboard--work-badge s)) "↑3"))))
+
+(ert-deftest switchboard-test-idle-rows-show-their-work-stage ()
+  (switchboard-test--with-session s
+    (setf (switchboard-session-branch s) "fix"
+          (switchboard-session-pr s) '(:number 9 :state open :checks failing :failed ("lint" "unit")))
+    (should (eq (switchboard--shown-status s) 'failing))
+    (should (equal (switchboard--stage-detail s) "lint, unit"))
+    (should (switchboard--row s 1 400 nil (switchboard--palette)))
+    ;; Your unread turn shows over it, as does work.
+    (setf (switchboard-session-unread s) t)
+    (should (eq (switchboard--shown-status s) 'ready))
+    (setf (switchboard-session-unread s) nil (switchboard-session-status s) 'working)
+    (should (eq (switchboard--shown-status s) 'working))
+    ;; Exited, the label adds it.
+    (setf (switchboard-session-status s) 'exited)
+    (should (equal (switchboard--label s) "EXITED | CHECKS FAILED"))
+    (setf (switchboard-session-pr s) '(:number 9 :state open :checks pending))
+    (should (equal (switchboard--label s) "EXITED"))))
+
+(ert-deftest switchboard-test-groups-by-stage ()
+  (switchboard-test--with-session s
+    (let* ((make (lambda (name status &rest slots)
+                   (apply #'switchboard--session-create :id name :name name :status status
+                          :root "/r/" :branch "fix" slots)))
+           (switchboard--group 'stage)
+           (switchboard--filter nil))
+      (setq switchboard--sessions
+            (list (funcall make "busy" 'working)
+                  (funcall make "ci" 'ready :pr '(:number 1 :state open :checks pending))
+                  (funcall make "idle" 'ready)
+                  (funcall make "unread" 'ready :unread t)
+                  (funcall make "failed" 'ready :pr '(:number 2 :state open :checks failing))
+                  (funcall make "merged" 'ready :pr '(:number 3 :state merged))
+                  (funcall make "gone" 'exited)))
+      (should (equal (mapcar (lambda (g) (cons (car g) (mapcar #'switchboard-session-name (cddr g))))
+                             (switchboard--groups))
+                     '((yours "failed" "unread") (theirs "ci") (agent "busy") (idle "idle")
+                       (done "merged") (off "gone"))))
+      (switchboard-toggle-grouping)
+      (should (eq switchboard--group 'status))
+      (should (equal (caar (switchboard--groups)) 'failing)))))
 
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
