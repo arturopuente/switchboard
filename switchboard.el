@@ -1285,7 +1285,7 @@ A turn can make dozens of edits; this reads git once per burst."
       (when (process-get proc 'again)
         (switchboard--update-git s)))))
 
-(defcustom switchboard-pr-interval 300
+(defcustom switchboard-pr-interval 60
   "Seconds between checks of each session's branch and pull request.
 The pull request can be merged or closed on GitHub, and the branch
 switched in a shell, while no hook event comes.  nil never checks."
@@ -1403,13 +1403,14 @@ now, and from a new one if that's over a minute old, or FORCE."
 
 (defun switchboard--read-prs (root &optional force)
   "Read the pull requests of the repository at ROOT with one gh call, in
-the background, and give each of its sessions its own.  Not more than
-once a minute unless FORCE."
+the background, and give each of its sessions its own.  Not again within
+50 seconds unless FORCE."
   (let ((checked (gethash root switchboard--pr-checked)))
     (unless (or (process-live-p (gethash root switchboard--pr-procs))
                 (not (executable-find "gh"))
                 (not (file-directory-p root))
-                (and (not force) checked (< (- (float-time) checked) 60)))
+                ;; Not 60: a timer a moment early would skip a read.
+                (and (not force) checked (< (- (float-time) checked) 50)))
       (puthash root (float-time) switchboard--pr-checked)
       (let ((default-directory root))
         (puthash root
