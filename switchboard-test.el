@@ -1210,6 +1210,30 @@ from the session's own folder, and wait for git to be read."
                 (should (= 2 (length sent)))))
           (kill-buffer (switchboard-session-buffer s)))))))
 
+(ert-deftest switchboard-test-migrate-skips-records-in-the-new-layout ()
+  ;; A session made after the struct changed, or rebuilt already, stays.
+  (switchboard-test--with-session s
+    (let* ((old-slots (remq 'detail (switchboard--slots)))
+           (old (apply #'record 'switchboard-session
+                       (mapcar (lambda (slot) (pcase slot ('name "wren") (_ nil)))
+                               (cdr old-slots)))))
+      (setq switchboard--sessions (list s old))
+      (switchboard--migrate-sessions old-slots)
+      (should (eq (car switchboard--sessions) s))
+      (should (equal (switchboard-session-name (cadr switchboard--sessions)) "wren"))
+      (should (= (length (cadr switchboard--sessions)) (length (switchboard--slots)))))))
+
+(ert-deftest switchboard-test-layout-is-the-loaded-one ()
+  (should (equal switchboard--layout (switchboard--slots))))
+
+(ert-deftest switchboard-test-tick-stops-on-an-error ()
+  (let ((switchboard--tick-timer (run-at-time 100 nil #'ignore)))
+    (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t))
+              ((symbol-function 'switchboard--prune-agents) (lambda () (error "Shifted")))
+              ((symbol-function 'message) #'ignore))
+      (switchboard--tick)
+      (should-not switchboard--tick-timer))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))

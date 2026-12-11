@@ -291,6 +291,13 @@ nil notifies once."
 
 ;; A session's subagents.  They're replaced, never changed in place: the
 ;; list's image cache keys on copies of sessions, which share them.
+(defvar switchboard--layout nil
+  "The session record's slots as of the last load of this file, tag first:
+the layout running sessions were made in.  `switchboard-reload' reads the
+old layout here, not from `cl-struct-slot-info': compiling the file
+changes that, before any session is rebuilt for it.")
+(setq switchboard--layout (mapcar #'car (cl-struct-slot-info 'switchboard-session)))
+
 (cl-defstruct (switchboard-agent (:constructor switchboard--agent-create))
   id type description tool (status 'running) background
   (start (float-time)) end resume)
@@ -3932,11 +3939,26 @@ They carry no `switchboard-session', so moving by rows passes over them."
 (add-hook 'enable-theme-functions #'switchboard--on-theme-change)
 
 (defun switchboard--tick ()
-  "Redraw for the spinner and ages while the list is on screen."
-  (if (get-buffer-window switchboard--buffer-name t)
-      (unless (and (not (switchboard--prune-agents))
-                   (equal (switchboard--clock) switchboard--drawn-clock))
-        (switchboard--render))
+  "Redraw for the spinner and ages while the list is on screen.
+An error stops the ticking, rather than repeating twice a second: g
+redraws, and starts it again."
+  (condition-case err
+      (if (get-buffer-window switchboard--buffer-name t)
+          (unless (and (not (switchboard--prune-agents))
+                       (equal (switchboard--clock) switchboard--drawn-clock))
+            (switchboard--render))
+        (switchboard--stop-tick))
+    (error
+     (switchboard--stop-tick)
+     (message "Switchboard: stopped redrawing after an error, %S; g tries again"
+              (error-message-string err)))))
+
+(defun switchboard--start-tick ()
+  (unless switchboard--tick-timer
+    (setq switchboard--tick-timer (run-at-time 0.5 0.5 #'switchboard--tick))))
+
+(defun switchboard--stop-tick ()
+  (when switchboard--tick-timer
     (cancel-timer switchboard--tick-timer)
     (setq switchboard--tick-timer nil)))
 
@@ -4038,8 +4060,7 @@ They carry no `switchboard-session', so moving by rows passes over them."
                 (window-parameters . ((no-delete-other-windows . t)))))))
     (set-window-dedicated-p win t)
     (set-window-fringes win 0 0)
-    (unless switchboard--tick-timer
-      (setq switchboard--tick-timer (run-at-time 0.5 0.5 #'switchboard--tick)))
+    (switchboard--start-tick)
     (switchboard--menubar-autostart)
     (switchboard--render)
     win))
@@ -5072,18 +5093,22 @@ changes, ask its agent to fix or ship them, or close it once merged."
   "Rebuild sessions made with OLD-SLOTS in the current record layout.
 A reload that adds or moves a slot leaves running sessions in the old
 layout, which the new accessors would read shifted.  Copy each slot by
-name, and point the terminal and drawer buffers at the new records."
+name, and point the terminal and drawer buffers at the new records.
+Only records as long as OLD-SLOTS say are rebuilt: any already in the
+new layout are left as they are."
   (unless (equal old-slots (switchboard--slots))
     (let ((map nil))
       (setq switchboard--sessions
             (mapcar
              (lambda (s)
+               (if (/= (length s) (length old-slots))
+                   s
                (let ((new (apply #'switchboard--session-create
                                  (cl-loop for slot in (cdr old-slots) for i from 1
                                           when (memq slot (switchboard--slots))
                                           nconc (list (intern (format ":%s" slot)) (aref s i))))))
                  (push (cons s new) map)
-                 new))
+                 new)))
              switchboard--sessions))
       (dolist (buf (buffer-list))
         (with-current-buffer buf
@@ -5112,7 +5137,9 @@ A plain `load-file' would miss changes to the list's keys and faces,
 since `defvar-keymap' and `defface' keep existing values."
   (interactive)
   (let ((file (expand-file-name "switchboard.el" (file-name-directory switchboard--hook-script)))
-        (slots (switchboard--slots)))
+        ;; From before this file kept it: then the struct's own, which is
+        ;; right unless the file was compiled since it was loaded.
+        (slots (or switchboard--layout (switchboard--slots))))
     (makunbound 'switchboard-list-mode-map)
     (dolist (face (get 'switchboard 'custom-group))
       (when (eq (cadr face) 'custom-face) (put (car face) 'face-defface-spec nil)))
@@ -5130,9 +5157,11 @@ since `defvar-keymap' and `defface' keep existing values."
              (if (= 1 (length switchboard--sessions)) "" "s"))))
 
 (defun switchboard-refresh ()
-  "Redraw the list."
+  "Redraw the list, and keep redrawing it if an error stopped that."
   (interactive)
-  (switchboard--render))
+  (switchboard--render)
+  (when (get-buffer-window switchboard--buffer-name t)
+    (switchboard--start-tick)))
 
 (defconst switchboard--help
   '((switchboard-open "Open the session at point, or reopen a closed one")
