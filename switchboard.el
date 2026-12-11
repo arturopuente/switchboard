@@ -127,13 +127,32 @@ resume them."
   "Non-nil shows one line per session instead of two."
   :type 'boolean)
 
-(defcustom switchboard-notify '(waiting ready error exited)
+(defcustom switchboard-notify '(waiting ready error exited failing changes conflicts approved merged)
   "Statuses that raise a macOS notification, unless you're watching the session.
-`exited' only counts a crash or an error exit, not quitting it yourself."
+`exited' only counts a crash or an error exit, not quitting it yourself.
+The rest are where its pull request moved to."
   :type '(set (const :tag "Needs you" waiting)
               (const :tag "Finished its turn" ready)
               (const :tag "Errored" error)
-              (const :tag "Exited unexpectedly" exited)))
+              (const :tag "Exited unexpectedly" exited)
+              (const :tag "Its checks failed" failing)
+              (const :tag "A reviewer asked for changes" changes)
+              (const :tag "It conflicts with its base" conflicts)
+              (const :tag "It was approved" approved)
+              (const :tag "It was merged" merged)))
+
+(defcustom switchboard-auto-fix nil
+  "Whether an idle session's agent is asked to fix its pull request itself.
+That's when its checks fail, a reviewer asks for changes, or it conflicts
+with its base.  t for every session, or a list of project names.  Each
+session's can be turned on or off from the . menu.  Its agent gets
+`switchboard-auto-fix-tries' tries per pull request."
+  :type '(choice (const :tag "Off" nil) (const :tag "Every session" t)
+                 (repeat :tag "Sessions in these projects" string)))
+
+(defcustom switchboard-auto-fix-tries 3
+  "How many times a pull request's fix is asked for before you're left to it."
+  :type 'natnum)
 
 (defcustom switchboard-remind-after 600
   "Seconds a session can need you before it notifies again, and again.
@@ -265,7 +284,7 @@ nil notifies once."
                                    (:copier nil))
   id name title named harness root dir branch buffer
   (status 'ready) unread marked task detail tokens resume-id transcript changes pr
-  ahead sig seen cwd reported worktree head agents
+  ahead sig seen auto-fix fix cwd reported worktree head agents
   ;; A helper: who started it, and where it is in reporting back.
   parent keep report pending told held last-input heard stalled
   (changed (float-time)) (turn-start (float-time)))
@@ -441,7 +460,8 @@ to a file elsewhere, your dotfiles say, isn't where S works."
                (if (eq status 'waiting) "needs you" "hit an error")))
     (switchboard--notify s status)
     (switchboard--schedule-reminder s)
-    (switchboard--helpers-status-changed s))
+    (switchboard--helpers-status-changed s)
+    (when (eq status 'ready) (switchboard--auto-fix-try s)))
   (switchboard--schedule-render))
 
 (defvar switchboard--reminders (make-hash-table :test 'equal)
@@ -484,8 +504,16 @@ can only post it."
                         ('waiting (if again
                                       (format "Still needs you, for %s" (switchboard--age s))
                                     "Needs you")) ('ready "Finished") ('error "Errored")
-                        ('exited "Exited")))
-            (body (or (switchboard-session-detail s) (switchboard--project s))))
+                        ('exited "Exited") ('failing "Checks failed")
+                        ('changes "Changes requested") ('conflicts "Conflicts with its base")
+                        ('approved "Approved") ('merged "Merged")))
+            (body (let ((pr (switchboard-session-pr s)))
+                    (if (memq status '(failing changes conflicts approved merged))
+                        (format "#%d%s" (plist-get pr :number)
+                                (if (and (eq status 'failing) (plist-get pr :failed))
+                                    (concat ": " (string-join (plist-get pr :failed) ", "))
+                                  (concat " in " (switchboard--project s))))
+                      (or (switchboard-session-detail s) (switchboard--project s))))))
         (cond
          ((executable-find "terminal-notifier")
           (push (switchboard-session-id s) switchboard--notified)
@@ -1349,9 +1377,22 @@ pull requests, and an old one doesn't go away."
       (when-let* ((table (gethash (switchboard-session-root s) switchboard--prs))
                   (pr (gethash branch table))
                   ((not (equal pr (switchboard-session-pr s)))))
-        (setf (switchboard-session-pr s) pr)
-        (switchboard--save-soon)
-        (switchboard--schedule-render)))))
+        (let ((old (switchboard-session-pr s)))
+          (setf (switchboard-session-pr s) pr)
+          (switchboard--save-soon)
+          (switchboard--schedule-render)
+          (switchboard--pr-moved s old pr))))))
+
+(defun switchboard--pr-moved (s old new)
+  "S's pull request changed from OLD to NEW: tell you if it moved to a
+stage you're notified of, and have its agent fix it if that's on.  Not
+when it's first seen: that's no news."
+  (let ((was (switchboard--pr-stage old))
+        (now (switchboard--pr-stage new)))
+    (unless (and (eq was now) (eql (plist-get old :number) (plist-get new :number)))
+      (when (and old (memq now switchboard-notify))
+        (switchboard--notify s now))
+      (switchboard--auto-fix-stage s now))))
 
 (defun switchboard--update-pr (s &optional force)
   "Bring S's pull request up to date: from its repository's last read
@@ -1874,7 +1915,7 @@ and no SubagentStop follows."
 
 (defconst switchboard--saved-slots
   '(id name title named harness root dir branch task resume-id transcript tokens pr
-    seen cwd reported worktree)
+    seen auto-fix cwd reported worktree)
   "The session fields worth keeping; status and buffers are not.")
 
 (defvar switchboard--save-timer nil)
@@ -2614,22 +2655,26 @@ From its pull request: `merged', `closed', and while it's open,
 (checks running), `approved', `draft' or `open', the first that applies.
 Without one, `review' if it has changes you haven't reviewed, else
 `committed' if its branch is ahead of its base."
-  (let ((pr (switchboard-session-pr s)))
-    (pcase (plist-get pr :state)
-      ('merged 'merged)
-      ('closed 'closed)
-      ('open (cond ((eq (plist-get pr :checks) 'failing) 'failing)
-                   ((eq (plist-get pr :review) 'changes) 'changes)
-                   ((plist-get pr :conflicts) 'conflicts)
-                   ((switchboard--to-review-p s) 'review)
-                   ((eq (plist-get pr :checks) 'pending) 'pending)
-                   ((eq (plist-get pr :review) 'approved) 'approved)
-                   ((plist-get pr :draft) 'draft)
-                   (t 'open)))
-      (_ (cond ((switchboard--to-review-p s) 'review)
-               ((and (switchboard--pr-branch-p (switchboard-session-branch s))
-                     (> (or (switchboard-session-ahead s) 0) 0))
-                'committed))))))
+  (let ((stage (switchboard--pr-stage (switchboard-session-pr s))))
+    (cond ((memq stage '(merged closed failing changes conflicts)) stage)
+          ((switchboard--to-review-p s) 'review)
+          (stage)
+          ((and (switchboard--pr-branch-p (switchboard-session-branch s))
+                (> (or (switchboard-session-ahead s) 0) 0))
+           'committed))))
+
+(defun switchboard--pr-stage (pr)
+  "Where pull request PR stands, as `switchboard--work-stage' names it."
+  (pcase (plist-get pr :state)
+    ('merged 'merged)
+    ('closed 'closed)
+    ('open (cond ((eq (plist-get pr :checks) 'failing) 'failing)
+                 ((eq (plist-get pr :review) 'changes) 'changes)
+                 ((plist-get pr :conflicts) 'conflicts)
+                 ((eq (plist-get pr :checks) 'pending) 'pending)
+                 ((eq (plist-get pr :review) 'approved) 'approved)
+                 ((plist-get pr :draft) 'draft)
+                 (t 'open)))))
 
 (defun switchboard--has-work-p (s)
   "Non-nil if S has changes of its own: uncommitted, or commits on a
@@ -2773,13 +2818,16 @@ somewhere for you (failed, merged...), \" | \" and that too."
                    (alist-get shown switchboard--stage-labels))
                   (_ (if (switchboard-session-unread s) "READY · NEW" "READY")))))
     (cons (cons status (switchboard--face s))
-          (if (and (> agents 0) (memq (switchboard-session-status s) '(working waiting stopped)))
-              `((" · " . shadow) (,(switchboard--agents-count agents) . switchboard-working))
-          (and (memq (switchboard-session-status s) '(exited paused))
-               (memq stage '(failing changes conflicts approved merged))
-               `((" | " . shadow)
-                 (,(alist-get stage switchboard--stage-labels)
-                  . ,(intern (format "switchboard-%s" stage)))))))))
+          (append
+           (when-let* ((fix (switchboard--fix-label s)))
+             `((" · " . shadow) (,fix . switchboard-failing)))
+           (if (and (> agents 0) (memq (switchboard-session-status s) '(working waiting stopped)))
+               `((" · " . shadow) (,(switchboard--agents-count agents) . switchboard-working))
+             (and (memq (switchboard-session-status s) '(exited paused))
+                  (memq stage '(failing changes conflicts approved merged))
+                  `((" | " . shadow)
+                    (,(alist-get stage switchboard--stage-labels)
+                     . ,(intern (format "switchboard-%s" stage))))))))))
 
 (defun switchboard--stage-detail (s)
   "What the row says beside its stage: the checks that failed."
@@ -4783,6 +4831,57 @@ have it."
   (switchboard--send s (switchboard--ask-text s stage))
   (message "Asked %s's agent" (switchboard--title s)))
 
+(defun switchboard--auto-fix-p (s)
+  "Non-nil if S's agent is asked to fix its pull request on its own."
+  (pcase (switchboard-session-auto-fix s)
+    ('on t)
+    ('off nil)
+    (_ (or (eq switchboard-auto-fix t)
+           (and (listp switchboard-auto-fix)
+                (member (switchboard--project s) switchboard-auto-fix))))))
+
+(defun switchboard--auto-fix-stage (s stage)
+  "S's pull request moved to STAGE.  If it went wrong, S's agent is owed
+a fix, sent when it's free.  Tries count until it's fixed: checks running
+on the fix don't reset them."
+  (let* ((n (plist-get (switchboard-session-pr s) :number))
+         (fix (switchboard-session-fix s))
+         (fix (if (eql (plist-get fix :pr) n) fix (list :pr n :tries 0))))
+    (setf (switchboard-session-fix s)
+          (cond ((memq stage switchboard--wrong) (plist-put (copy-sequence fix) :want stage))
+                ((eq stage 'pending) fix)
+                (t (list :pr n :tries 0))))
+    (switchboard--auto-fix-try s)))
+
+(defun switchboard--auto-fix-try (s)
+  "Send S's agent the fix it's owed, if auto-fixing is on for it, it's
+idle and it has tries left.  You typing in it holds the fix back a moment."
+  (let ((fix (switchboard-session-fix s)))
+    (when-let* ((stage (plist-get fix :want))
+                ((switchboard--auto-fix-p s))
+                ((< (plist-get fix :tries) switchboard-auto-fix-tries))
+                ((eq (switchboard--pr-stage (switchboard-session-pr s)) stage))
+                ((buffer-live-p (switchboard-session-buffer s)))
+                ((eq (switchboard-session-status s) 'ready)))
+      (let ((quiet (- (float-time) (or (switchboard-session-last-input s) 0))))
+        (if (< quiet switchboard--helper-input-grace)
+            (run-at-time (- switchboard--helper-input-grace quiet -0.1) nil
+                         #'switchboard--auto-fix-try s)
+          (let ((tries (1+ (plist-get fix :tries))))
+            (setf (switchboard-session-fix s) (list :pr (plist-get fix :pr) :tries tries :fixing t))
+            (switchboard--send s (format "[Switchboard, on its own: try %d of %d] %s"
+                                         tries switchboard-auto-fix-tries
+                                         (switchboard--ask-text s stage)))
+            (message "Switchboard: asked %s to fix #%d (try %d of %d)" (switchboard--title s)
+                     (plist-get fix :pr) tries switchboard-auto-fix-tries)))))))
+
+(defun switchboard--fix-label (s)
+  "\"FIX N/M\" while S's agent works on a fix it was sent on its own."
+  (let ((fix (switchboard-session-fix s)))
+    (and (plist-get fix :fixing)
+         (memq (switchboard-session-status s) '(working agents))
+         (format "FIX %d/%d" (plist-get fix :tries) switchboard-auto-fix-tries))))
+
 (defun switchboard--act-session ()
   (transient-scope 'switchboard-act))
 
@@ -4838,6 +4937,18 @@ have it."
   (interactive)
   (switchboard--gh-pr (switchboard--act-session) "view" "--web" (number-to-string (switchboard--act-pr))))
 
+(transient-define-suffix switchboard--act-auto-fix ()
+  :description (lambda ()
+                 (format "Fix its pull request on its own: %s"
+                         (if (switchboard--auto-fix-p (switchboard--act-session)) "on" "off")))
+  :transient t
+  (interactive)
+  (let ((s (switchboard--act-session)))
+    (setf (switchboard-session-auto-fix s) (if (switchboard--auto-fix-p s) 'off 'on))
+    (switchboard--save-soon)
+    (when (switchboard--auto-fix-p s)
+      (switchboard--auto-fix-stage s (switchboard--pr-stage (switchboard-session-pr s))))))
+
 (transient-define-suffix switchboard--act-close ()
   :description "Close the session"
   (interactive)
@@ -4866,6 +4977,7 @@ changes, ask its agent to fix or ship them, or close it once merged."
    ("s" switchboard--act-seen :if (lambda () (switchboard--act-stage-p 'review)))
    ("c" switchboard--act-checks :if (lambda () (eq (plist-get (switchboard-session-pr (switchboard--act-session)) :state) 'open)))
    ("o" switchboard--act-browse :if switchboard--act-pr)
+   ("a" switchboard--act-auto-fix :if switchboard--act-pr)
    ("x" switchboard--act-close :if (lambda () (switchboard--act-stage-p 'merged 'closed)))
    ("D" switchboard--act-magit :if (lambda () (fboundp 'magit-status-setup-buffer)))]
   (interactive)
@@ -5112,21 +5224,22 @@ the icon off from its menu keeps it off until Emacs restarts."
       (switchboard-menubar-mode 1))))
 
 (defun switchboard--menubar-ordered ()
-  "Every session as (S . DEPTH), in list order: helpers under their parent."
-  (let ((switchboard--filter nil)
-        (switchboard--group 'project))
-    (cl-loop for (_key _title . members) in (switchboard--groups)
+  "Every session as (S DEPTH GROUP), in list order, grouped as the list
+is: helpers under their parent."
+  (let ((switchboard--filter nil))
+    (cl-loop for (_key title . members) in (switchboard--groups)
              append (cl-loop for s in members
-                             append (cons (cons s 0)
-                                          (mapcar (lambda (h) (cons h (switchboard--helper-depth h)))
+                             append (cons (list s 0 title)
+                                          (mapcar (lambda (h)
+                                                    (list h (switchboard--helper-depth h) title))
                                                   (switchboard--nested-descendants s)))))))
 
 (defun switchboard--menubar-snapshot ()
   "What the menu bar shows, as a plist for `json-serialize'.
 Counts: sessions that need you and that errored, helpers included, as
-in notifications; and those working or finished and unread, helpers not:
-a parent already shows its helpers' work."
-  (let ((waiting 0) (errors 0) (working 0) (unread 0))
+in notifications; and those working, finished and unread, or whose work
+went wrong, helpers not: a parent already shows its helpers' work."
+  (let ((waiting 0) (errors 0) (working 0) (unread 0) (todo 0))
     (dolist (s switchboard--sessions)
       (let ((top (not (switchboard--nested-p s))))
         (pcase (switchboard-session-status s)
@@ -5136,17 +5249,22 @@ a parent already shows its helpers' work."
           ;; Not the shown status: a parent whose helper needs you still works.
           (pcase (switchboard-session-status s)
             ((or 'working 'agents) (cl-incf working))
-            ('ready (when (switchboard-session-unread s) (cl-incf unread)))))))
-    (list :counts (list :waiting waiting :error errors :working working :unread unread)
+            ('ready (when (switchboard-session-unread s) (cl-incf unread))))
+          (when (memq (switchboard--attention s) switchboard--wrong)
+            (cl-incf todo)))))
+    (list :counts (list :waiting waiting :error errors :working working :unread unread
+                        :todo todo)
           :sessions
           (vconcat
-           (mapcar (pcase-lambda (`(,s . ,depth))
+           (mapcar (pcase-lambda (`(,s ,depth ,group))
                      (list :id (switchboard-session-id s)
                            :title (switchboard--title s)
                            :project (switchboard--project s)
+                           :group group
                            :key (symbol-name (switchboard--status-key s))
                            :label (switchboard--label s)
-                           :detail (or (switchboard-session-detail s) "")
+                           :detail (or (switchboard-session-detail s)
+                                       (switchboard--stage-detail s) "")
                            :since (switchboard-session-changed s)
                            :depth depth))
                    (switchboard--menubar-ordered))))))

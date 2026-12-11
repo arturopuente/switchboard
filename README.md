@@ -38,6 +38,8 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 
 TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
 
+You're notified when a pull request's checks fail, a reviewer asks for changes, it conflicts, or it's approved or merged; `switchboard-notify` picks which. To have an idle agent fix its own pull request when its checks fail, changes are asked for or it conflicts, set `switchboard-auto-fix` to t or to a list of projects, or turn it on for one session with `.` then `a`. It gets three tries per pull request (`switchboard-auto-fix-tries`), and its row says FIX 1/3 while it works on one.
+
 While the agent works, a badge on its row shows the same thing. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
 
 Subagents a session starts are listed under it, each with the tool it's running. Sessions you aren't looking at show them as a bar instead, with one segment per agent. A subagent that needs permission turns its session to NEEDS YOU.
@@ -144,7 +146,7 @@ open -W -a "$(brew --prefix terminal-notifier)/terminal-notifier.app" \
   --args -title Switchboard -message "Notifications are on"
 ```
 
-**Menu bar.** `M-x switchboard-menubar-mode` shows the sessions in the menu bar, for when other windows cover Emacs. The icon is a penguin whose belly shows the most urgent status: blue while sessions work, green when one finished with news, and red when one errored, with a count of the ones that need you or errored. When a session needs you, the whole icon turns red. Its menu lists every session, and picking one brings Emacs forward on it. It's a small Swift app that Emacs builds with `swiftc` the first time, so it needs the Command Line Tools (`xcode-select --install`), but no Apple developer account. It starts the first time the list opens, and quits when Emacs does. To keep it off, set `switchboard-menubar` to nil.
+**Menu bar.** `M-x switchboard-menubar-mode` shows the sessions in the menu bar, for when other windows cover Emacs. The icon is a penguin whose belly shows the most urgent status: blue while sessions work, green when one finished with news, and red when one errored or its pull request needs fixing, with a count of the ones that need you or errored. When a session needs you, the whole icon turns red. Its menu lists every session, grouped as the list is, and picking one brings Emacs forward on it. It's a small Swift app that Emacs builds with `swiftc` the first time, so it needs the Command Line Tools (`xcode-select --install`), but no Apple developer account. It starts the first time the list opens, and quits when Emacs does. To keep it off, set `switchboard-menubar` to nil.
 
 **Cmd keys.** Inside its terminals, Switchboard maps Cmd keys such as Cmd-V for paste. See `switchboard-terminal-keys` to change them.
 

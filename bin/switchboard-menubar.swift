@@ -16,12 +16,14 @@ struct Counts: Decodable {
     let error: Int
     let working: Int
     let unread: Int
+    let todo: Int?        // work gone wrong: failed checks, changes asked, conflicts
 }
 
 struct Session: Decodable {
     let id: String
     let title: String
     let project: String
+    let group: String?    // the list's group it's in, as the list is grouped
     let key: String       // the color: working, waiting, error, ready, unread, ...
     let label: String     // the status as the list shows it
     let detail: String
@@ -48,6 +50,10 @@ func statusColor(_ key: String, dark isDark: Bool) -> NSColor {
         "waiting": (0x721045, 0xfeacd0), "error": (0xa60000, 0xff5f59),
         "stopped": (0x6f5500, 0xd0bc00), "ready": (0x006800, 0x44bc44),
         "unread": (0x006800, 0x44bc44), "merged": (0x7340c4, 0xb69cf7),
+        "failing": (0xa60000, 0xff5f59), "conflicts": (0xa60000, 0xff5f59),
+        "changes": (0x721045, 0xfeacd0), "approved": (0x006800, 0x44bc44),
+        "review": (0xa14800, 0xf0a35e), "committed": (0xa14800, 0xf0a35e),
+        "pending": (0x42617f, 0x9fbbd6), "open": (0x42617f, 0x9fbbd6),
     ]
     guard let (light, dark) = pairs[key] else {
         return isDark ? NSColor(white: 1, alpha: 0.5) : NSColor(white: 0, alpha: 0.4)
@@ -201,12 +207,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // the menu bar's appearance here: the app's own can differ from it.
     func drawButton() {
         guard let button = item.button else { return }
-        let c = snapshot?.counts ?? Counts(waiting: 0, error: 0, working: 0, unread: 0)
+        let c = snapshot?.counts ?? Counts(waiting: 0, error: 0, working: 0, unread: 0, todo: 0)
+        let todo = c.todo ?? 0
         let isDark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let fg = isDark ? NSColor.white : NSColor.black
         let need = c.waiting + c.error
-        var said = [(c.waiting, "need you"), (c.error, "errored"), (c.working, "working"),
-                    (c.unread, "finished")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        var said = [(c.waiting, "need you"), (c.error, "errored"), (todo, "to fix"),
+                    (c.working, "working"), (c.unread, "finished")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
         if said.isEmpty { said = ["nothing going on"] }
         button.toolTip = "Switchboard: " + said.joined(separator: ", ")
         button.setAccessibilityLabel(button.toolTip)
@@ -218,7 +225,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  background: .systemRed)
             return
         }
-        let worst = c.error > 0 ? "error" : c.working > 0 ? "working" : c.unread > 0 ? "unread" : nil
+        let worst = c.error > 0 ? "error" : todo > 0 ? "failing"
+            : c.working > 0 ? "working" : c.unread > 0 ? "unread" : nil
         guard let worst else {
             let idle = penguin(.black, belly: nil)
             idle.isTemplate = true
@@ -240,12 +248,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         para.tabStops = [NSTextTab(textAlignment: .right, location: 380)]
         para.lineBreakMode = .byTruncatingMiddle
 
-        var project: String?
+        var group: String?
         for s in snapshot?.sessions ?? [] {
-            if s.depth == 0 && s.project != project {
-                if project != nil { menu.addItem(.separator()) }
-                project = s.project
-                menu.addItem(header(s.project))
+            let title = s.group ?? s.project
+            if s.depth == 0 && title != group {
+                if group != nil { menu.addItem(.separator()) }
+                group = title
+                menu.addItem(header(title))
             }
             let line = NSMutableAttributedString()
             line.append(attachment(dot(statusColor(s.key)), font: font))

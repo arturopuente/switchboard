@@ -1152,6 +1152,64 @@ from the session's own folder, and wait for git to be read."
               (should (string-match-p "gh pr create" (switchboard--ask-text s 'committed))))
           (kill-buffer (switchboard-session-buffer s)))))))
 
+(defun switchboard-test--pr-read (s pr)
+  "Have S's repository's pull request read list PR for S's branch."
+  (let ((table (make-hash-table :test 'equal)))
+    (puthash (switchboard-session-branch s) pr table)
+    (puthash (switchboard-session-root s) table switchboard--prs)
+    (switchboard--apply-pr s)))
+
+(ert-deftest switchboard-test-notifies-when-a-pull-request-moves ()
+  (switchboard-test--with-session s
+    (setf (switchboard-session-branch s) "fix")
+    (switchboard-test--pr-read s '(:number 9 :state open :checks failing))
+    (should-not switchboard-test--notified)          ; first seen: no news
+    (switchboard-test--pr-read s '(:number 9 :state open :checks pending))
+    (should-not switchboard-test--notified)
+    (switchboard-test--pr-read s '(:number 9 :state open :checks failing :failed ("lint")))
+    (should (equal switchboard-test--notified '(("heron" . failing))))
+    (switchboard-test--pr-read s '(:number 9 :state open :checks failing :failed ("unit")))
+    (should (= 1 (length switchboard-test--notified))) ; still failing
+    (switchboard-test--pr-read s '(:number 9 :state merged))
+    (should (equal (car switchboard-test--notified) '("heron" . merged)))))
+
+(ert-deftest switchboard-test-auto-fix-asks-the-agent-a-few-times ()
+  (switchboard-test--with-session s
+    (let ((switchboard-auto-fix-tries 2)
+          sent)
+      (setf (switchboard-session-branch s) "fix"
+            (switchboard-session-buffer s) (generate-new-buffer " *switchboard-test*"))
+      (cl-letf (((symbol-function 'switchboard--send) (lambda (_ text) (push text sent))))
+        (unwind-protect
+            (progn
+              (switchboard-test--pr-read s '(:number 9 :state open :checks failing))
+              (should-not sent)                        ; off by default
+              (let ((switchboard-auto-fix (list (switchboard--project s))))
+                (switchboard-test--pr-read s '(:number 9 :state open :checks pending))
+                ;; Busy when it fails: the fix waits for its turn to end.
+                (setf (switchboard-session-status s) 'working)
+                (switchboard-test--pr-read s '(:number 9 :state open :checks failing :failed ("a")))
+                (should-not sent)
+                (switchboard--set s 'ready)
+                (should (string-match-p "try 1 of 2.*failed: a" (car sent)))
+                (setf (switchboard-session-status s) 'working)
+                (should (equal (switchboard--label s) "WORKING · FIX 1/2"))
+                (setf (switchboard-session-status s) 'ready)
+                ;; Its fix's checks run, and fail again: a second try, and no third.
+                (switchboard-test--pr-read s '(:number 9 :state open :checks pending))
+                (switchboard-test--pr-read s '(:number 9 :state open :checks failing :failed ("b")))
+                (should (= 2 (length sent)))
+                (switchboard-test--pr-read s '(:number 9 :state open :checks pending))
+                (switchboard-test--pr-read s '(:number 9 :state open :checks failing :failed ("c")))
+                (should (= 2 (length sent)))
+                ;; Fixed, it starts over; and off for this session, it's off.
+                (switchboard-test--pr-read s '(:number 9 :state open :checks passing))
+                (should (= 0 (plist-get (switchboard-session-fix s) :tries)))
+                (setf (switchboard-session-auto-fix s) 'off)
+                (switchboard-test--pr-read s '(:number 9 :state open :checks failing :failed ("d")))
+                (should (= 2 (length sent)))))
+          (kill-buffer (switchboard-session-buffer s)))))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))
@@ -2229,7 +2287,7 @@ SLOTS are more fields for it, such as :parent."
     (switchboard-test--add s "asker" 'waiting :parent "heron-0001")
     (let ((snap (switchboard--menubar-snapshot)))
       (should (equal (plist-get snap :counts)
-                     '(:waiting 2 :error 1 :working 1 :unread 1)))
+                     '(:waiting 2 :error 1 :working 1 :unread 1 :todo 0)))
       ;; Helpers come right after their parent, a level in.
       (should (equal (mapcar (lambda (e) (list (plist-get e :title) (plist-get e :depth)))
                              (append (plist-get snap :sessions) nil))
