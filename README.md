@@ -36,11 +36,21 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 | APPROVED | Its pull request is approved, ready for you to merge |
 | MERGED, PR CLOSED | Its pull request was merged, or closed without merging |
 
-TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch. `o` opens the session's pull request in the browser, or if it has none, pushes its branch and opens GitHub's page to make one. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
+A session with a branch of its own gets a third line on its row: its worktree and branch, and its pull request with its checks, such as "draft #8735". While the agent works, a badge there shows how the checks stand. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
+
+![The list grouped by stage: sessions whose checks failed, that are committed, approved or to review under Yours, one with checks running and a draft under Waiting on others, a working one, and a merged one under Done](docs/screenshots/stages.png)
+
+TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch.
+
+![The diff of a session's changes since you last looked, beside the list](docs/screenshots/review.png)
+
+`o` opens the session's pull request in the browser, or if it has none, pushes its branch and opens GitHub's page to make one; on main or master, it opens the repository. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
+
+![The next-step menu for a session whose checks failed, offering to ask its agent to fix them](docs/screenshots/next-step.png)
 
 You're notified when a pull request's checks fail, a reviewer asks for changes, it conflicts, or it's approved or merged; `switchboard-notify` picks which. To have an idle agent fix its own pull request when its checks fail, changes are asked for or it conflicts, set `switchboard-auto-fix` to t or to a list of projects, or turn it on for one session with `.` then `a`. It gets three tries per pull request (`switchboard-auto-fix-tries`), and its row says FIX 1/3 while it works on one.
 
-While the agent works, a badge on its row shows the same thing. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
+![A session fixing its failed checks on its own, its row saying FIX 1/3, with the request Switchboard typed into its terminal](docs/screenshots/auto-fix.png)
 
 Subagents a session starts are listed under it, each with the tool it's running. Sessions you aren't looking at show them as a bar instead, with one segment per agent. A subagent that needs permission turns its session to NEEDS YOU.
 
