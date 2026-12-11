@@ -5029,12 +5029,16 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
   (plist-get (switchboard-session-pr (switchboard--act-session)) :number))
 
 (defun switchboard--gh-pr (s &rest args)
-  "Run gh pr ARGS for S's pull request number, showing its output."
-  (let ((default-directory (switchboard--work-dir s))
-        (buf (get-buffer-create "*switchboard-gh*")))
+  "Run gh pr ARGS in S's folder, showing its output if it has any."
+  (let ((default-directory (switchboard--work-dir s)))
+    (apply #'switchboard--gh "pr" args)))
+
+(defun switchboard--gh (&rest args)
+  "Run gh ARGS here, showing its output if it has any."
+  (let ((buf (get-buffer-create "*switchboard-gh*")))
     (with-current-buffer buf (let ((inhibit-read-only t)) (erase-buffer)))
     (make-process :name "switchboard-gh" :buffer buf :noquery t
-                  :command (append (list "gh" "pr") args)
+                  :command (cons "gh" args)
                   :sentinel (lambda (proc _event)
                               (unless (process-live-p proc)
                                 (when (> (buffer-size (process-buffer proc)) 0)
@@ -5042,18 +5046,21 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
 
 (defun switchboard-open-pr (s)
   "Open S's pull request in the browser.  With none yet, push S's branch
-and open GitHub's page for making one.  Its worktree, if it has one, is
-where the branch is read."
+and open GitHub's page for making one.  On main or master, or no branch,
+open the repository instead.  Its worktree, if it has one, is where the
+branch is read."
   (interactive (list (switchboard--current)))
   (let ((branch (switchboard-session-branch s))
         (pr (switchboard-session-pr s)))
-    (unless (switchboard--pr-branch-p branch)
-      (user-error "%s is on %s, not a branch of its own" (switchboard--title s)
-                  (or (switchboard--branch-label s) "no branch")))
     (unless (executable-find "gh")
       (user-error "Pull requests need gh: brew install gh"))
-    (if pr
-        (switchboard--gh-pr s "view" "--web" (number-to-string (plist-get pr :number)))
+    (cond
+     ((not (switchboard--pr-branch-p branch))
+      (let ((default-directory (switchboard--work-dir s)))
+        (switchboard--gh "repo" "view" "--web")))
+     (pr
+      (switchboard--gh-pr s "view" "--web" (number-to-string (plist-get pr :number))))
+     (t
       (let ((default-directory (switchboard--work-dir s))
             (buf (get-buffer-create "*switchboard-gh*")))
         (with-current-buffer buf (let ((inhibit-read-only t)) (erase-buffer)))
@@ -5068,7 +5075,7 @@ where the branch is read."
                                   ;; Made there, it shows here at the next read.
                                   (switchboard--read-prs (switchboard-session-root s) t))
                          (display-buffer (process-buffer proc))
-                         (message "Couldn't open a pull request for %s" branch)))))))))
+                         (message "Couldn't open a pull request for %s" branch))))))))))
 
 (transient-define-suffix switchboard--act-diff ()
   :description (lambda ()
@@ -5100,9 +5107,12 @@ where the branch is read."
   (switchboard--gh-pr (switchboard--act-session) "checks" (number-to-string (switchboard--act-pr))))
 
 (transient-define-suffix switchboard--act-browse ()
-  :description (lambda () (if (switchboard--act-pr)
-                              (format "Open #%d in the browser" (switchboard--act-pr))
-                            "Push it and open a pull request in the browser"))
+  :description (lambda ()
+                 (cond ((switchboard--act-pr) (format "Open #%d in the browser" (switchboard--act-pr)))
+                       ((switchboard--pr-branch-p
+                         (switchboard-session-branch (switchboard--act-session)))
+                        "Push it and open a pull request in the browser")
+                       (t "Open the repository in the browser")))
   (interactive)
   (switchboard-open-pr (switchboard--act-session)))
 
@@ -5145,8 +5155,7 @@ changes, ask its agent to fix or ship them, or close it once merged."
    ("d" switchboard--act-diff)
    ("s" switchboard--act-seen :if (lambda () (switchboard--act-stage-p 'review)))
    ("c" switchboard--act-checks :if (lambda () (eq (plist-get (switchboard-session-pr (switchboard--act-session)) :state) 'open)))
-   ("o" switchboard--act-browse
-    :if (lambda () (switchboard--pr-branch-p (switchboard-session-branch (switchboard--act-session)))))
+   ("o" switchboard--act-browse)
    ("a" switchboard--act-auto-fix :if switchboard--act-pr)
    ("x" switchboard--act-close :if (lambda () (switchboard--act-stage-p 'merged 'closed)))
    ("D" switchboard--act-magit :if (lambda () (fboundp 'magit-status-setup-buffer)))]
@@ -5326,7 +5335,7 @@ since `defvar-keymap' and `defface' keep existing values."
     (switchboard-prune-worktrees "Remove worktrees no session uses")
     (switchboard-diff "Its changes since you last looked; with C-u, its whole branch")
     (switchboard-act "What to do next with its work: review, fix, ship or close it")
-    (switchboard-open-pr "Open its pull request, or push it and open one")
+    (switchboard-open-pr "Open its pull request, or push it and open one; on main, its repository")
     (switchboard-mark "Toggle its broadcast mark")
     (switchboard-unmark-all "Clear every broadcast mark")
     (switchboard-broadcast "Send text to every marked session")
