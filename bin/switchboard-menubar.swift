@@ -1,7 +1,10 @@
 // switchboard-menubar: Switchboard's sessions in the macOS menu bar.
 //
 // Emacs builds this with swiftc and runs it as a subprocess. It reads one
-// JSON snapshot per line on stdin and writes what you click on stdout:
+// JSON snapshot per line on stdin, and writes what you click on stdout.
+// For the README's screenshots it also reads "menu", which opens the menu
+// as a click would, and "frame", which writes on stderr where the icon is
+// on screen, as X Y WIDTH HEIGHT from the top left. On stdout:
 //   open ID    show session ID
 //   list       show the session list
 //   next       go to the next session that needs you
@@ -190,9 +193,29 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.pending = self.pending[(nl + 1)...]
                     if let s = try? JSONDecoder().decode(Snapshot.self, from: line) {
                         self.update(s)
+                    } else {
+                        self.command(String(decoding: line, as: UTF8.self))
                     }
                 }
             }
+        }
+    }
+
+    func command(_ line: String) {
+        switch line {
+        case "menu":
+            // After this read: the menu blocks until it closes.
+            DispatchQueue.main.async { self.item.button?.performClick(nil) }
+        case "frame":
+            // The icon as drawn, centered in its slot, and a little around it.
+            guard let f = item.button?.window?.frame, let image = item.button?.image,
+                  let screen = NSScreen.screens.first?.frame else { return }
+            let w = image.size.width + 8
+            let x = f.minX + (f.width - w) / 2
+            let line = "\(Int(x)) \(Int(max(0, screen.maxY - f.maxY))) \(Int(w)) \(Int(min(f.height, 30)))\n"
+            FileHandle.standardError.write(line.data(using: .utf8)!)
+        default:
+            break
         }
     }
 
