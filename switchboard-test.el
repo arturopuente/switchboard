@@ -985,6 +985,72 @@ from the session's own folder, and wait for git to be read."
         (switchboard--apply-pr other)
         (should-not (switchboard-session-pr other))))))
 
+(ert-deftest switchboard-test-work-stage-follows-the-pull-request ()
+  (switchboard-test--with-session s
+    (setf (switchboard-session-branch s) "fix")
+    (should-not (switchboard--work-stage s))
+    (setf (switchboard-session-ahead s) 2)
+    (should (eq (switchboard--work-stage s) 'committed))
+    (setf (switchboard-session-branch s) "main")      ; main's commits aren't its own
+    (should-not (switchboard--work-stage s))
+    (setf (switchboard-session-branch s) "fix")
+    (pcase-dolist (`(,pr ,stage)
+                   '(((:state open :checks failing :review changes :conflicts t) failing)
+                     ((:state open :checks pending :review changes) changes)
+                     ((:state open :checks pending :conflicts t) conflicts)
+                     ((:state open :checks pending :review approved) pending)
+                     ((:state open :checks passing :review approved) approved)
+                     ((:state open :draft t) draft)
+                     ((:state open) open)
+                     ((:state merged :checks failing) merged)
+                     ((:state closed) closed)))
+      (setf (switchboard-session-pr s) (append '(:number 9) pr))
+      (should (eq (switchboard--work-stage s) stage)))))
+
+(ert-deftest switchboard-test-attention-queue-puts-work-after-prompts ()
+  (switchboard-test--with-session s
+    (let* ((make (lambda (name status changed &rest slots)
+                   (apply #'switchboard--session-create :id name :name name :status status
+                          :changed changed :branch "fix" slots)))
+           (prompt (funcall make "prompt" 'waiting 5))
+           (failed (funcall make "failed" 'ready 1 :pr '(:number 1 :state open :checks failing)))
+           (unread (funcall make "unread" 'ready 2 :unread t))
+           (committed (funcall make "committed" 'ready 3 :ahead 2))
+           (merged (funcall make "merged" 'ready 4 :pr '(:number 2 :state merged)))
+           (busy (funcall make "busy" 'working 0 :pr '(:number 3 :state open :checks failing)))
+           (quiet (funcall make "quiet" 'ready 0 :pr '(:number 4 :state open :checks pending))))
+      (setq switchboard--sessions (list s quiet busy merged committed unread failed prompt))
+      (should (equal (mapcar #'switchboard-session-name (switchboard--attention-queue))
+                     '("prompt" "failed" "unread" "committed" "merged")))
+      ;; An unread turn whose checks failed counts as the failure.
+      (setf (switchboard-session-unread failed) t)
+      (should (eq (switchboard--attention failed) 'failing))
+      (let ((switchboard-attention '(failing)))
+        (should (equal (mapcar #'switchboard-session-name (switchboard--attention-queue))
+                       '("prompt" "failed" "unread"))))
+      ;; The banner names the prompt, then work gone wrong.
+      (should (equal (switchboard--banner-sessions) (list 'waiting prompt)))
+      (setf (switchboard-session-status prompt) 'ready)
+      (should (equal (switchboard--banner-sessions) (list 'failing failed)))
+      ;; Header pills: the failure is to fix, not ready.
+      (should (eq (switchboard--pill-key failed) 'fix))
+      (should (eq (switchboard--pill-key committed) 'committed))
+      (should (eq (switchboard--pill-key merged) 'merged))
+      (should (eq (switchboard--pill-key quiet) 'ready))
+      (should (equal (switchboard--attention-text failed) "checks failed on #1"))
+      (should (switchboard--header 400 (switchboard--palette)))
+      (should (switchboard--banner 'failing (list failed) 400 (switchboard--palette))))))
+
+(ert-deftest switchboard-test-row-draws-a-work-badge ()
+  (switchboard-test--with-session s
+    (setf (switchboard-session-branch s) "sb/heron"
+          (switchboard-session-pr s) '(:number 9 :state open :checks failing))
+    (should (equal (switchboard--work-badge s) '("✗ CI" . switchboard-failing)))
+    (let ((row (switchboard--row s 1 400 nil (switchboard--palette))))
+      (should (string-match-p "&#10007; CI" (format "%S" (get-text-property 0 'display row)))))
+    (setf (switchboard-session-pr s) nil (switchboard-session-ahead s) 3)
+    (should (equal (car (switchboard--work-badge s)) "↑3"))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))

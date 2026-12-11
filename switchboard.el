@@ -195,6 +195,20 @@ nil notifies once."
 (defface switchboard-merged
   '((((background light)) :foreground "#7340c4") (t :foreground "#b69cf7"))
   "Sessions whose branch's pull request was merged, and the merge icon.")
+(defface switchboard-failing '((t :inherit switchboard-error))
+  "Work whose pull request's checks failed.")
+(defface switchboard-changes '((t :inherit switchboard-waiting))
+  "Work a reviewer asked changes for.")
+(defface switchboard-conflicts '((t :inherit switchboard-error))
+  "Work whose pull request conflicts with its base.")
+(defface switchboard-pending
+  '((((background light)) :foreground "#42617f") (t :foreground "#9fbbd6"))
+  "Work waiting on someone else: checks running, a review to come.")
+(defface switchboard-approved '((t :inherit switchboard-ready))
+  "Work whose pull request was approved.")
+(defface switchboard-committed
+  '((((background light)) :foreground "#a14800") (t :foreground "#f0a35e"))
+  "Work committed ahead of its base, with no pull request yet.")
 (defface switchboard-row-merged
   '((((background light)) :background "#eee6fa" :extend t) (t :background "#251c38" :extend t))
   "Row background for sessions whose pull request was merged.")
@@ -2528,6 +2542,101 @@ One of `open', `draft', `merged' or `closed'."
         'draft
       (plist-get pr :state))))
 
+(defun switchboard--work-stage (s)
+  "How far S's work has got, whatever its agent is doing, or nil.
+From its pull request: `merged', `closed', and while it's open,
+`failing', `changes' (requested), `conflicts', `pending' (checks
+running), `approved', `draft' or `open', the first that applies.
+Without one, `committed' if its branch is ahead of its base."
+  (let ((pr (switchboard-session-pr s)))
+    (pcase (plist-get pr :state)
+      ('merged 'merged)
+      ('closed 'closed)
+      ('open (cond ((eq (plist-get pr :checks) 'failing) 'failing)
+                   ((eq (plist-get pr :review) 'changes) 'changes)
+                   ((plist-get pr :conflicts) 'conflicts)
+                   ((eq (plist-get pr :checks) 'pending) 'pending)
+                   ((eq (plist-get pr :review) 'approved) 'approved)
+                   ((plist-get pr :draft) 'draft)
+                   (t 'open)))
+      (_ (and (switchboard--pr-branch-p (switchboard-session-branch s))
+              (> (or (switchboard-session-ahead s) 0) 0)
+              'committed)))))
+
+(defcustom switchboard-attention '(failing changes conflicts approved committed merged)
+  "Where a finished session's work can stand that makes it yours.
+\\[switchboard-next-attention] goes to these after prompts and errors, and
+the header counts them."
+  :type '(set (const :tag "Its checks failed" failing)
+              (const :tag "A reviewer asked for changes" changes)
+              (const :tag "It conflicts with its base" conflicts)
+              (const :tag "Approved, to merge" approved)
+              (const :tag "Committed, with no pull request" committed)
+              (const :tag "Merged, to close" merged)))
+
+(defconst switchboard--attention-order
+  '(waiting error failing changes conflicts unread approved committed merged)
+  "What a session can need from you, most urgent first.")
+
+(defun switchboard--attention (s)
+  "What S needs from you, as a key of `switchboard--attention-order'.
+Nil if nothing: it's busy, or idle with nothing for you to do.  Only a
+session whose agent is idle has its work counted."
+  (pcase (switchboard-session-status s)
+    ('waiting 'waiting)
+    ('error 'error)
+    ('ready
+     (let ((stage (switchboard--work-stage s)))
+       (car (sort (delq nil (list (and (memq stage switchboard-attention) stage)
+                                  (and (switchboard-session-unread s) 'unread)))
+                  :key (lambda (key) (cl-position key switchboard--attention-order))))))))
+
+(defun switchboard--attention-queue ()
+  "Sessions that need you, most urgent first, the oldest first within each."
+  (let ((rank (lambda (s) (cl-position (switchboard--attention s) switchboard--attention-order))))
+    (sort (cl-remove-if-not rank switchboard--sessions)
+          (lambda (a b) (let ((ra (funcall rank a)) (rb (funcall rank b)))
+                          (if (= ra rb)
+                              (< (switchboard-session-changed a) (switchboard-session-changed b))
+                            (< ra rb)))))))
+
+(defconst switchboard--wrong '(failing changes conflicts)
+  "Work stages where something went wrong, which the banner names.")
+
+(defun switchboard--banner-sessions ()
+  "What the banner names: (KIND . SESSIONS).  The sessions that need
+you, or if none do, those whose work went wrong in the first way any did."
+  (let ((waiting (cl-remove-if-not (lambda (s) (eq (switchboard-session-status s) 'waiting))
+                                   switchboard--sessions)))
+    (if waiting
+        (cons 'waiting waiting)
+      (when-let* ((first (cl-find-if (lambda (s) (memq (switchboard--attention s) switchboard--wrong))
+                                     (switchboard--attention-queue))))
+        (let ((kind (switchboard--attention first)))
+          (cons kind (cl-remove-if-not (lambda (s) (eq (switchboard--attention s) kind))
+                                       (switchboard--attention-queue))))))))
+
+(defun switchboard--pill-key (s)
+  "The header pill S counts under: its status's, unless it's idle and its
+work needs you, which goes under `fix', `committed' or `approved'."
+  (let ((key (switchboard--status-key s)))
+    (if (memq key '(ready unread))
+        (pcase (switchboard--attention s)
+          ((or 'failing 'changes 'conflicts) 'fix)
+          ((and k (or 'committed 'approved)) k)
+          (_ key))
+      key)))
+
+(defun switchboard--work-badge (s)
+  "The badge S's row shows for its work, as (TEXT . FACE), or nil."
+  (pcase (switchboard--work-stage s)
+    ('failing '("✗ CI" . switchboard-failing))
+    ('pending '("○ CI" . switchboard-pending))
+    ('changes '("↺ changes" . switchboard-changes))
+    ('conflicts '("≠ conflicts" . switchboard-conflicts))
+    ('approved '("✓ approved" . switchboard-approved))
+    ('committed (cons (format "↑%d" (switchboard-session-ahead s)) 'switchboard-committed))))
+
 (defun switchboard--shown-status (s)
   "S's status as the list shows it: `merged' once its pull request is,
 while it's idle; a turn that needs you still shows.  An exited or paused
@@ -2848,7 +2957,10 @@ or `closed'."
     (switchboard--draw-pr-icon
      svg (or state 'branch) x cy size
      (pcase state
-       ('open (switchboard--color 'switchboard-ready))
+       ('open (switchboard--color (pcase (switchboard--work-stage s)
+                                    ((and stage (or 'failing 'changes 'conflicts 'pending))
+                                     (intern (format "switchboard-%s" stage)))
+                                    (_ 'switchboard-ready))))
        ('merged (switchboard--color 'switchboard-merged))
        ('closed (switchboard--color 'switchboard-error))
        (_ (plist-get pal :dim))))))
@@ -2888,6 +3000,23 @@ or `closed'."
     (switchboard--svg-text svg (car part) x y size (switchboard--color (cdr part))
                            :text-anchor "end")
     (setq x (- x (switchboard--text-width (car part) size) 4))))
+
+(defun switchboard--work-badge-width (s size)
+  "Pixels `switchboard--draw-work-badge' takes for S, with the gap after it."
+  (if-let* ((badge (switchboard--work-badge s)))
+      (+ 8 (switchboard--text-width (car badge) size) 8)
+    0))
+
+(defun switchboard--draw-work-badge (svg s x y size)
+  "Draw S's work badge ending at X, on baseline Y."
+  (when-let* ((badge (switchboard--work-badge s)))
+    (let* ((color (switchboard--color (cdr badge)))
+           (w (+ 8 (switchboard--text-width (car badge) size)))
+           (h (round (* 1.35 size))))
+      (svg-rectangle svg (+ (- x w) 0.5) (+ (- y h) 0.5 (* 0.28 size)) (- w 1) (- h 1)
+                     :rx 3 :fill "none" :stroke color :stroke-width 1)
+      (switchboard--svg-text svg (car badge) (- x (/ w 2.0)) y size color
+                             :text-anchor "middle" :font-weight "bold"))))
 
 (defun switchboard--row-tint (s pal)
   "The background S's status gives its row."
@@ -3143,17 +3272,17 @@ has focus; another session on screen (in a split) only gets an outline."
                                   (or (switchboard-session-detail h) "")))
                         "")))
              (changes-w (switchboard--changes-width s small))
+             (work-w (switchboard--work-badge-width s small))
              (icon-w (round (* 0.9 small)))
              (wt-w (if (switchboard-session-worktree s) (+ icon-w 4) 0))
              (branch (and (switchboard--branch-label s)
                           (switchboard--clip (switchboard--branch-label s)
                                              small (- (* (if (string-empty-p text) 1 0.4)
-                                                         (- age-x text-x changes-w))
+                                                         (- age-x text-x changes-w work-w))
                                                       icon-w 5 wt-w))))
-             (branch-w (+ (if branch
-                              (+ wt-w icon-w 5 (switchboard--text-width branch small) 12)
-                            0)
-                          changes-w)))
+             (branch-x (- age-x changes-w      ; where the branch, and its icons, start
+                          (if branch (+ wt-w icon-w 5 (switchboard--text-width branch small)) 0)))
+             (branch-w (+ (- age-x branch-x) (if branch 12 0) work-w)))
         (switchboard--draw-label svg s name-x y2 small)
         (switchboard--svg-text svg (switchboard--clip text sub (- age-x text-x branch-w))
                                text-x y2 sub (plist-get pal :dim))
@@ -3166,6 +3295,7 @@ has focus; another session on screen (in a split) only gets an outline."
               (when (switchboard-session-worktree s)
                 (switchboard--draw-pr-icon svg 'worktree (- icon-x wt-w) (- y2 (* 0.35 small))
                                            icon-w (plist-get pal :dim))))))
+        (switchboard--draw-work-badge svg s (- branch-x (if branch 8 0)) y2 small)
         (switchboard--draw-changes svg s age-x y2 small)))
     (when bar
       (switchboard--draw-agent-bar svg (switchboard--bar-agents s) name-x age-x
@@ -3261,22 +3391,31 @@ SUMMARY, if any, replaces the count: what a folded group hides."
                              x y fs (plist-get pal :dim)))
     (switchboard--image svg)))
 
-(defun switchboard--banner (waiting width pal)
-  "The inset pill naming the sessions that need you."
+(defun switchboard--banner (kind sessions width pal)
+  "The inset pill naming SESSIONS: those that need you, if KIND is
+`waiting', or else those whose work went wrong that way."
   (let* ((fs (switchboard--font-size))
          (size fs)
          (h (round (* 2.4 fs)))
-         (color (switchboard--color 'switchboard-waiting))
+         (color (switchboard--color (intern (format "switchboard-%s" kind))))
          (svg (svg-create width h)))
     (svg-rectangle svg 0 0 width h :fill (plist-get pal :bg))
     (svg-rectangle svg 6 4 (- width 12) (- h 8) :rx 4
-                   :fill (switchboard--color 'switchboard-row-waiting t))
+                   :fill (switchboard--color (if (eq kind 'changes) 'switchboard-row-waiting
+                                               (intern (format "switchboard-row-%s"
+                                                               (if (eq kind 'waiting) 'waiting 'error))))
+                                             t))
     (switchboard--svg-text svg
                            (switchboard--clip
                             (format "▲ %s: %s"
-                                    (if (cdr waiting) (format "%d need you" (length waiting))
-                                      "needs you")
-                                    (mapconcat #'switchboard--title waiting ", "))
+                                    (pcase kind
+                                      ('waiting (if (cdr sessions)
+                                                    (format "%d need you" (length sessions))
+                                                  "needs you"))
+                                      ('failing "checks failed")
+                                      ('changes "changes requested")
+                                      (_ "conflicts"))
+                                    (mapconcat #'switchboard--title sessions ", "))
                             size (- width 60))
                            14 (+ (/ h 2.0) (* 0.35 size)) size color)
     (switchboard--svg-text svg "n" (- width 14) (+ (/ h 2.0) (* 0.35 size))
@@ -3292,7 +3431,7 @@ FOCUSED means the list's window is selected."
          ;; By their own status: a parent showing its helper's prompt isn't a second one.
          (count (lambda (key)
                   (cl-count-if (lambda (s)
-                                 (and (eq (switchboard--status-key s) key)
+                                 (and (eq (switchboard--pill-key s) key)
                                       (or (not (eq key 'waiting))
                                           (eq (switchboard-session-status s) 'waiting))))
                                switchboard--sessions)))
@@ -3301,11 +3440,14 @@ FOCUSED means the list's window is selected."
                                 (and (> n 0) (list n face long short)))
                               `((,(funcall count 'waiting) switchboard-waiting "need you" "?")
                                 (,(funcall count 'error) switchboard-error "error" "!")
+                                (,(funcall count 'fix) switchboard-failing "to fix" "✗")
                                 (,(funcall count 'stopped) switchboard-stopped "stopped" "■")
                                 (,(+ (funcall count 'working) (funcall count 'agents))
                                  switchboard-working "working" "◐")
                                 (,(+ (funcall count 'ready) (funcall count 'unread))
                                  switchboard-ready "ready" "✓")
+                                (,(funcall count 'approved) switchboard-approved "approved" "✓")
+                                (,(funcall count 'committed) switchboard-committed "no PR" "↑")
                                 (,(funcall count 'merged) switchboard-merged "merged" "◆")))))
          (label (lambda (p long) (if long (format "%d %s" (car p) (nth 2 p))
                                    (format "%s %d" (nth 3 p) (car p)))))
@@ -3450,20 +3592,21 @@ works, and the ages shown."
                                            listed)))
                                (t (car visible))))
                (focused (and win (eq win (selected-window))))
-               (waiting (cl-remove-if-not (lambda (s) (eq (switchboard-session-status s) 'waiting))
-                                          switchboard--sessions))
+               (banner (switchboard--banner-sessions))
                (index 0))
           (setq switchboard--header-image
                 (let ((width (if win (switchboard--header-width win) width)))
                   (switchboard--cached
                    (list 'header width focused switchboard--filter
-                         (mapcar #'switchboard--status-key switchboard--sessions))
+                         (mapcar #'switchboard--pill-key switchboard--sessions))
                    (lambda () (switchboard--header width pal focused)))))
           (erase-buffer)
-          (when waiting
+          (when banner
             (insert (propertize (switchboard--cached
-                                 (list 'banner width (mapcar #'switchboard--title waiting))
-                                 (lambda () (switchboard--banner waiting width pal)))
+                                 (list 'banner width (car banner)
+                                       (mapcar #'switchboard--title (cdr banner)))
+                                 (lambda () (switchboard--banner (car banner) (cdr banner)
+                                                                 width pal)))
                                 'switchboard-banner t)
                     (switchboard--eol bg)))
           (unless switchboard--sessions
@@ -4015,17 +4158,11 @@ the next one in the same window. Anywhere else it is `next-buffer'."
 ;;;###autoload
 (defun switchboard-next-attention ()
   "Open the next session that needs you.
-Order: permission prompts (oldest first), errors, then unread finished turns."
+Order: permission prompts (oldest first), errors, then work gone wrong:
+failed checks, changes requested and conflicts; then unread finished
+turns, and the rest of `switchboard-attention'."
   (interactive)
-  (let* ((rank (lambda (s) (if (eq (switchboard-session-status s) 'waiting)
-                               0        ; not a parent showing its helper's prompt
-                             (pcase (switchboard--status-key s)
-                               ('error 1) ('unread 2)))))
-         (queue (sort (cl-remove-if-not rank switchboard--sessions)
-                      (lambda (a b) (let ((ra (funcall rank a)) (rb (funcall rank b)))
-                                      (if (= ra rb)
-                                          (< (switchboard-session-changed a) (switchboard-session-changed b))
-                                        (< ra rb))))))
+  (let* ((queue (switchboard--attention-queue))
          (current (buffer-local-value 'switchboard--session
                                       (window-buffer (switchboard--main-window))))
          (next (or (cadr (memq current queue)) (car queue))))
@@ -4033,7 +4170,23 @@ Order: permission prompts (oldest first), errors, then unread finished turns."
         (message "Nothing needs you")
       (switchboard-open next)
       (message "%s: %s (%d in queue)" (switchboard--title next)
-               (switchboard--label next) (length queue)))))
+               (switchboard--attention-text next) (length queue)))))
+
+(defun switchboard--attention-text (s)
+  "What S needs from you, in words, for the echo area."
+  (let ((pr (switchboard-session-pr s)))
+    (pcase (switchboard--attention s)
+      ('failing (format "checks failed on #%d%s" (plist-get pr :number)
+                        (if (plist-get pr :failed)
+                            (concat ": " (string-join (plist-get pr :failed) ", "))
+                          "")))
+      ('changes (format "changes requested on #%d" (plist-get pr :number)))
+      ('conflicts (format "#%d conflicts with its base" (plist-get pr :number)))
+      ('approved (format "#%d is approved" (plist-get pr :number)))
+      ('committed (format "%d commit%s with no pull request" (switchboard-session-ahead s)
+                          (if (= 1 (switchboard-session-ahead s)) "" "s")))
+      ('merged (format "#%d is merged; x closes it" (plist-get pr :number)))
+      (_ (switchboard--label s)))))
 
 (defun switchboard-mark (s)
   "Toggle the broadcast mark on S."
