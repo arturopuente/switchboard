@@ -19,10 +19,10 @@
              :branch "sb/wren" :changes '(6 2 0) :tokens 21000 :age 48 :detail "npm test" :tx "idle")
    (shots-mk "lark" "Upgrade to React 19" 'codex 'ready :project "storefront" :worktree "lark"
              :branch "sb/lark" :tokens 88000 :age 300 :tx "react"
-             :pr '(:number 412 :state open :checks failing :failed ("test/unit")))
+             :pr '(:number 412 :state open :checks failing :failed ("test/unit") :comments 3))
    (shots-mk "wolf" "Paginate orders" 'claude 'agents :project "orders-api" :worktree "wolf"
              :branch "sb/wolf" :changes '(42 6 0) :tokens 33000 :age 720 :tx "idle"
-             :pr '(:number 88 :state open :checks pending)
+             :pr '(:number 88 :state open :checks pending :comments 1)
              :agents (list (shots-agent "b1" "general-purpose" "Backfill cursors" "Bash" 'running 300 t)
                            (shots-agent "b2" "Explore" "Find list endpoints" "Grep" 'running 200 t)))
    (shots-mk "newt" "Investigate slow search" 'pi 'ready :project "orders-api" :worktree "newt"
@@ -82,20 +82,20 @@
              :branch "sb/wren" :changes '(6 2 0) :tokens 21000 :age 48 :detail "npm test" :tx "idle")
    (shots-mk "lark" "Upgrade to React 19" 'codex 'ready :project "storefront" :worktree "lark"
              :branch "sb/lark" :tokens 88000 :age 300 :tx "react"
-             :pr '(:number 412 :state open :checks failing :failed ("test/unit")))
+             :pr '(:number 412 :state open :checks failing :failed ("test/unit") :comments 3))
    (shots-mk "newt" "Investigate slow search" 'pi 'ready :project "orders-api" :worktree "newt"
              :branch "sb/newt" :changes '(6 1 1) :sig "1 2" :tokens 9000 :age 1500 :tx "search")
    (shots-mk "otter" "Onboarding copy" 'claude 'ready :project "storefront" :worktree "otter"
              :branch "sb/otter" :ahead 3 :tokens 14000 :age 2400 :tx "idle")
    (shots-mk "jay" "Bump the Stripe SDK" 'codex 'ready :project "billing" :worktree "jay"
              :branch "sb/jay" :tokens 7000 :age 5400 :tx "idle"
-             :pr '(:number 96 :state open :checks passing :review approved))
+             :pr '(:number 96 :state open :checks passing :review approved :comments 2))
    (shots-mk "moth" "Export orders as CSV" 'codex 'ready :project "orders-api" :worktree "moth"
              :branch "sb/moth" :tokens 12000 :age 600 :tx "idle"
              :pr '(:number 91 :state open :checks pending))
    (shots-mk "crow" "Cache product images" 'claude 'ready :project "storefront" :worktree "crow"
              :branch "sb/crow" :tokens 31000 :age 4000 :tx "idle"
-             :pr '(:number 415 :state open :draft t :checks passing))
+             :pr '(:number 415 :state open :draft t :checks passing :comments 4))
    (shots-mk "swan" "Remove old invoices flag" 'claude 'ready :project "billing" :worktree "swan"
              :branch "sb/swan" :tokens 64000 :age 3600 :tx "idle"
              :pr '(:number 301 :state merged))))

@@ -36,7 +36,7 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 | APPROVED | Its pull request is approved, ready for you to merge |
 | MERGED, PR CLOSED | Its pull request was merged, or closed without merging |
 
-A session with a branch of its own gets a third line on its row: its worktree and branch, and its pull request with its checks, such as "draft #8735". While the agent works, a badge there shows how the checks stand. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
+A session with a branch of its own gets a third line on its row: its worktree and branch, and its pull request with its checks and how many comments it has, such as "draft #8735 💬 4". While the agent works, a badge there shows how the checks stand. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
 
 ![The list grouped by stage: sessions whose checks failed, that are committed, approved or to review under Yours, one with checks running and a draft under Waiting on others, a working one, and a merged one under Done](docs/screenshots/stages-light.png)
 
