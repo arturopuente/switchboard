@@ -2,16 +2,12 @@
 
 A sidebar in Emacs that lists your coding agent sessions and shows what each one is doing. It supports Claude Code, Codex and Pi. Each agent runs in its own [ghostel](https://github.com/dakra/ghostel) terminal, usually in its own git worktree.
 
-![The session list next to an agent's terminal, with sessions in different states](docs/screenshots/overview-light.png)
+<p>
+<img src="docs/screenshots/overview-light.png" width="49%" alt="The session list next to an agent's terminal, with sessions in different states">
+<img src="docs/screenshots/overview-dark.png" width="49%" alt="The session list next to an agent's terminal, with sessions in different states, in a dark theme">
+</p>
 
-<details>
-<summary>Dark theme</summary>
-
-![The same view with a dark theme](docs/screenshots/overview-dark.png)
-
-</details>
-
-The screenshots show sample data, with Emacs's built-in Modus themes.
+The screenshots show sample data, with Emacs's built-in Modus themes, each in a light and a dark theme. [docs/screenshots](docs/screenshots/README.md) tells how they're taken.
 
 | Status | Meaning |
 | --- | --- |
@@ -38,27 +34,45 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 
 A session with a branch of its own gets a third line on its row: its worktree and branch, and its pull request with its checks, such as "draft #8735". While the agent works, a badge there shows how the checks stand. `n` goes to failed checks, requested changes and conflicts right after prompts and errors, and `t` groups the list by whose move it is: yours, someone else's or the agent's. The pull request states need `gh`.
 
-![The list grouped by stage: sessions whose checks failed, that are committed, approved or to review under Yours, one with checks running and a draft under Waiting on others, a working one, and a merged one under Done](docs/screenshots/stages.png)
+<p>
+<img src="docs/screenshots/stages-light.png" width="49%" alt="The list grouped by stage: sessions whose checks failed, that are committed, approved or to review under Yours, one with checks running and a draft under Waiting on others, a working one, and a merged one under Done">
+<img src="docs/screenshots/stages-dark.png" width="49%" alt="The list grouped by stage: sessions whose checks failed, that are committed, approved or to review under Yours, one with checks running and a draft under Waiting on others, a working one, and a merged one under Done, in a dark theme">
+</p>
 
 TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch.
 
-![The diff of a session's changes since you last looked, beside the list](docs/screenshots/review.png)
+<p>
+<img src="docs/screenshots/review-light.png" width="49%" alt="The diff of a session's changes since you last looked, beside the list">
+<img src="docs/screenshots/review-dark.png" width="49%" alt="The diff of a session's changes since you last looked, beside the list, in a dark theme">
+</p>
 
 `o` opens the session's pull request in the browser, or if it has none, pushes its branch and opens GitHub's page to make one; on main or master, it opens the repository. `.` offers what to do next with the work: ask the agent to fix failed checks, make requested changes, rebase or open a pull request; show the checks or open the pull request; or close the session once it's merged.
 
-![The next-step menu for a session whose checks failed, offering to ask its agent to fix them](docs/screenshots/next-step.png)
+<p>
+<img src="docs/screenshots/next-step-light.png" width="49%" alt="The next-step menu for a session whose checks failed, offering to ask its agent to fix them">
+<img src="docs/screenshots/next-step-dark.png" width="49%" alt="The next-step menu for a session whose checks failed, offering to ask its agent to fix them, in a dark theme">
+</p>
 
 You're notified when a pull request's checks fail, a reviewer asks for changes, it conflicts, or it's approved or merged; `switchboard-notify` picks which. To have an idle agent fix its own pull request when its checks fail, changes are asked for or it conflicts, set `switchboard-auto-fix` to t or to a list of projects, or turn it on for one session with `.` then `a`. It gets three tries per pull request (`switchboard-auto-fix-tries`), and its row says FIX 1/3 while it works on one.
 
-![A session fixing its failed checks on its own, its row saying FIX 1/3, with the request Switchboard typed into its terminal](docs/screenshots/auto-fix.png)
+<p>
+<img src="docs/screenshots/auto-fix-light.png" width="49%" alt="A session fixing its failed checks on its own, its row saying FIX 1/3, with the request Switchboard typed into its terminal">
+<img src="docs/screenshots/auto-fix-dark.png" width="49%" alt="A session fixing its failed checks on its own, its row saying FIX 1/3, with the request Switchboard typed into its terminal, in a dark theme">
+</p>
 
 Subagents a session starts are listed under it, each with the tool it's running. Sessions you aren't looking at show them as a bar instead, with one segment per agent. A subagent that needs permission turns its session to NEEDS YOU.
 
-![A session with four subagents listed under it, one asking for permission, above a session showing its subagents as a bar](docs/screenshots/subagents.png)
+<p>
+<img src="docs/screenshots/subagents-light.png" width="49%" alt="A session with four subagents listed under it, one asking for permission, above a session showing its subagents as a bar">
+<img src="docs/screenshots/subagents-dark.png" width="49%" alt="A session with four subagents listed under it, one asking for permission, above a session showing its subagents as a bar, in a dark theme">
+</p>
 
 Agents can also start each other as helpers with the `sb` command. Each helper gets its own terminal, and can run a different agent or use its own worktree. Helpers are listed under the session that started them, and can start helpers of their own. With `--project`, an agent can open a session in another project, such as the iOS app beside a web app. It's listed in that project's group and stays open after it reports, and the agent that opened it can still steer it or close it. Run `bin/sb --skill` for the manual.
 
-![A helper's terminal open beside the list, with its row under the parent session and a nested helper below it](docs/screenshots/helpers.png)
+<p>
+<img src="docs/screenshots/helpers-light.png" width="49%" alt="A helper's terminal open beside the list, with its row under the parent session and a nested helper below it">
+<img src="docs/screenshots/helpers-dark.png" width="49%" alt="A helper's terminal open beside the list, with its row under the parent session and a nested helper below it, in a dark theme">
+</p>
 
 Switchboard is developed on macOS. It hasn't been tried on Linux, where its notifications and some scripts won't work yet.
 
@@ -170,7 +184,10 @@ To have Emacs open on the list when it starts without a file or directory to ope
 (setq switchboard-open-at-startup t)
 ```
 
-![The new-session menu, with options for a worktree, name, first prompt and agent](docs/screenshots/new-session.png)
+<p>
+<img src="docs/screenshots/new-session-light.png" width="49%" alt="The new-session menu, with options for a worktree, name, first prompt and agent">
+<img src="docs/screenshots/new-session-dark.png" width="49%" alt="The new-session menu, with options for a worktree, name, first prompt and agent, in a dark theme">
+</p>
 
 Sessions use their own settings, so your global Claude Code and Codex configuration isn't changed. New worktrees go in `~/.worktrees/`; set `switchboard-worktree-directory` to change that. `P` removes worktrees no session uses: those, and any an agent made elsewhere for a project you have sessions in. A branch counts as merged once its pull request is, squashed or not, unless it has commits from after. `M-x customize-group RET switchboard` lists the other options.
 
