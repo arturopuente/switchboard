@@ -31,6 +31,7 @@ recorded in `switchboard-test--notified'."
           (switchboard--pr-checked (make-hash-table :test 'equal))
           (switchboard--prs (make-hash-table :test 'equal))
           (switchboard--pr-soon (make-hash-table :test 'equal))
+          (switchboard--gh-login "me")
           (switchboard--pending-agents (make-hash-table :test 'equal)))
      (cl-letf (((symbol-function 'switchboard--schedule-render) #'ignore)
                ((symbol-function 'switchboard--save-soon) #'ignore)
@@ -427,7 +428,7 @@ recorded in `switchboard-test--notified'."
   (switchboard-test--with-session s
     (setf (switchboard-session-pr s) '(:number 7 :state merged :draft nil))
     (should (eq (switchboard--shown-status s) 'merged))
-    (should (equal (switchboard--label s) "MERGED"))
+    (should (equal (switchboard--label s) "READY · MERGED"))
     ;; Exited or paused, it says so, and that it was merged.
     (dolist (status '(exited paused))
       (setf (switchboard-session-status s) status)
@@ -444,7 +445,7 @@ recorded in `switchboard-test--notified'."
           (switchboard-session-pr s) '(:number 7 :state open :draft t))
     (should (eq (switchboard--pr-state s) 'draft))
     (should (eq (switchboard--shown-status s) 'draft))
-    (should (equal (switchboard--label s) "DRAFT PR"))))
+    (should (equal (switchboard--label s) "READY · DRAFT PR"))))
 
 (ert-deftest switchboard-test-new-branch-drops-the-old-pull-request ()
   (switchboard-test--with-session s
@@ -923,30 +924,42 @@ from the session's own folder, and wait for git to be read."
         (should (eql (switchboard-session-ahead s) 0))))))
 
 (defconst switchboard-test--prs-json
-  (json-serialize
-   (vector
-    '((number . 9) (head . "fix") (oid . "abc123") (comments . 3) (state . "OPEN") (draft . :false)
-      (review . "CHANGES_REQUESTED") (mergeable . "CONFLICTING")
-      (checks . [((name . "lint") (state . "SUCCESS")) ((name . "test/unit") (state . "FAILURE"))]))
-    '((number . 4) (head . "fix") (state . "CLOSED") (draft . :false) (review . "")
-      (mergeable . "UNKNOWN") (checks . []))
-    '((number . 8) (head . "other") (state . "OPEN") (draft . t) (review . "APPROVED")
-      (mergeable . "MERGEABLE") (checks . [((name . "ci") (state . "PENDING"))]))
-    '((number . 3) (head . "done") (state . "MERGED") (draft . :false) (review . :null)
-      (mergeable . "UNKNOWN") (checks . [((name . "ci") (state . "SUCCESS"))]))))
-  "What `switchboard--pr-jq' makes of gh's output for a repository.")
+  (concat
+   (json-serialize
+    (vector
+     '((number . 9) (head . "fix") (oid . "abc123") (state . "OPEN") (draft . :false))
+     '((number . 4) (head . "fix") (oid . "def456") (state . "CLOSED") (draft . :false))
+     '((number . 8) (head . "other") (oid . "aaa111") (state . "OPEN") (draft . t))
+     '((number . 3) (head . "done") (oid . "bbb222") (state . "MERGED") (draft . :false))))
+   "\n@@\n"
+   (json-serialize
+    (vector
+     '((number . 9) (review . "CHANGES_REQUESTED") (mergeable . "CONFLICTING")
+       (feedback . [((at . "2026-12-10T09:00:00Z") (by . "ana"))
+                    ((at . "2026-12-10T11:00:00Z") (by . "ci-bot"))])
+       (checks . [((name . "lint") (state . "SUCCESS")) ((name . "test/unit") (state . "FAILURE"))]))
+     '((number . 8) (review . "APPROVED") (mergeable . "MERGEABLE") (feedback . [])
+       (checks . [((name . "ci") (state . "PENDING"))])))))
+  "What `switchboard--pr-command' prints for a repository: every recent
+pull request, then your open ones in detail.")
 
 (ert-deftest switchboard-test-parse-prs-reads-checks-and-reviews ()
   (let ((table (switchboard--parse-prs switchboard-test--prs-json)))
     ;; The newest pull request from a branch wins.
     (should (equal (gethash "fix" table)
-                   '(:number 9 :state open :draft nil :review changes :conflicts t
-                     :checks failing :failed ("test/unit") :oid "abc123" :comments 3)))
+                   '(:number 9 :state open :draft nil :oid "abc123" :review changes :conflicts t
+                     :checks failing :failed ("test/unit") :comments 2
+                     :feedback (("2026-12-10T09:00:00Z" . "ana") ("2026-12-10T11:00:00Z" . "ci-bot")))))
     (should (equal (gethash "other" table)
-                   '(:number 8 :state open :draft t :review approved :conflicts nil
-                     :checks pending :failed nil :oid nil :comments 0)))
-    (should (equal (plist-get (gethash "done" table) :checks) 'passing))
-    (should (eq (plist-get (gethash "done" table) :state) 'merged))))
+                   '(:number 8 :state open :draft t :oid "aaa111" :review approved :conflicts nil
+                     :checks pending :failed nil :comments 0 :feedback nil)))
+    ;; Not yours, or not open: no details.
+    (should (equal (gethash "done" table) '(:number 3 :state merged :draft nil :oid "bbb222")))
+    ;; Without the details, the rest still reads.
+    (should (eq (plist-get (gethash "fix" (switchboard--parse-prs
+                                           (car (split-string switchboard-test--prs-json "@@"))))
+                           :state)
+                'open))))
 
 (ert-deftest switchboard-test-one-pr-read-per-repository ()
   (switchboard-test--with-session s
@@ -999,7 +1012,8 @@ from the session's own folder, and wait for git to be read."
                    '(((:state open :checks failing :review changes :conflicts t) failing)
                      ((:state open :checks pending :review changes) changes)
                      ((:state open :checks pending :conflicts t) conflicts)
-                     ((:state open :checks pending :review approved) pending)
+                     ((:state open :checks pending :review approved) approved)
+                     ((:state open :checks pending) pending)
                      ((:state open :checks passing :review approved) approved)
                      ((:state open :draft t) draft)
                      ((:state open) open)
@@ -1053,9 +1067,9 @@ from the session's own folder, and wait for git to be read."
     ;; Idle, its label says it instead.
     (setf (switchboard-session-status s) 'ready)
     (should-not (switchboard--work-badge s))
-    (should (equal (switchboard--label s) "CHECKS FAILED"))
+    (should (equal (switchboard--label s) "READY · CHECKS FAILED"))
     (setf (switchboard-session-pr s) nil (switchboard-session-ahead s) 3)
-    (should (equal (switchboard--label s) "COMMITTED"))
+    (should (equal (switchboard--label s) "READY · COMMITTED"))
     (should (equal (car (switchboard--work-badge s)) "↑3"))))
 
 (ert-deftest switchboard-test-idle-rows-show-their-work-stage ()
@@ -1099,41 +1113,38 @@ from the session's own folder, and wait for git to be read."
       (should (eq switchboard--group 'status))
       (should (equal (caar (switchboard--groups)) 'failing)))))
 
-(ert-deftest switchboard-test-changes-are-to-review-until-you-look ()
+(ert-deftest switchboard-test-to-review-is-new-feedback-on-github ()
   (switchboard-test--with-session s
-    (switchboard-test--with-worktree s tree
-      (setf (switchboard-session-cwd s) tree)
-      (let ((default-directory tree))
-        (with-temp-file "f" (insert "one\n"))
-        (switchboard-test--refresh s)
-        (should (switchboard-session-sig s))
-        (should (eq (switchboard--work-stage s) 'review))
-        (should (eq (switchboard--shown-status s) 'review))
-        (should (eq (switchboard--attention s) 'review))
-        ;; Looking at it remembers it, in a commit of its own.
-        (save-current-buffer (switchboard-diff s))
-        (should-not (switchboard--to-review-p s))
-        (should (string-match-p "one" (with-current-buffer "*switchboard-diff: heron*"
-                                         (buffer-string))))
-        (should (equal (switchboard--git tree "rev-parse" "refs/switchboard/seen/heron-0001")
-                       (plist-get (switchboard-session-seen s) :commit)))
-        ;; Committed, it's the same work.
-        (call-process "git" nil nil nil "add" "f")
-        (call-process "git" nil nil nil "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-qm" "f")
-        (switchboard-test--refresh s)
-        (should (eq (switchboard--work-stage s) 'review)) ; a new commit to look at
-        (switchboard--mark-reviewed s)
-        (should (eq (switchboard--work-stage s) 'committed))
-        ;; More work: only the new part is shown.
-        (with-temp-file "g" (insert "two\n"))
-        (switchboard-test--refresh s)
-        (should (eq (switchboard--work-stage s) 'review))
-        (save-current-buffer (switchboard-diff s))
-        (let ((diff (with-current-buffer "*switchboard-diff: heron*" (buffer-string))))
-          (should (string-match-p "two" diff))
-          (should-not (string-match-p "one" diff)))
-        (should (equal (with-current-buffer "*switchboard-diff: heron*" default-directory) tree))
-        (kill-buffer "*switchboard-diff: heron*")))))
+    (let ((pr (list :number 9 :state 'open :checks 'pending :pushed "2026-12-10T10:00:00Z"
+                    :feedback '(("2026-12-10T09:00:00Z" . "ana")          ; before the push
+                                ("2026-12-10T11:00:00Z" . "me")           ; yours
+                                ("2026-12-10T11:05:00Z" . "github-actions")
+                                ("2026-12-10T11:06:00Z" . "lint-bot")
+                                ("2026-12-10T11:07:00Z" . "renovate[bot]")))))
+      (setf (switchboard-session-branch s) "fix"
+            (switchboard-session-pr s) pr)
+      ;; Nothing new for you: running checks.
+      (should (eq (switchboard--work-stage s) 'pending))
+      ;; Someone else commented since the push.
+      (setf (switchboard-session-pr s)
+            (plist-put (copy-sequence pr) :feedback
+                       (append (plist-get pr :feedback) '(("2026-12-10T12:00:00Z" . "bo")))))
+      (should (eq (switchboard--work-stage s) 'review))
+      (should (equal (switchboard--label s) "READY · TO REVIEW"))
+      (should (equal (switchboard--stage-detail s) "1 new from bo"))
+      (should (eq (switchboard--attention s) 'review))
+      (should (string-match-p "new comments on pull request #9" (switchboard--ask-text s 'review)))
+      ;; Opening it clears that, until someone comments again.
+      (cl-letf (((symbol-function 'switchboard--gh-pr) #'ignore)
+                ((symbol-function 'executable-find) (lambda (_) "/usr/bin/gh")))
+        (switchboard-open-pr s))
+      (should (switchboard--opened s))
+      (should (eq (switchboard--work-stage s) 'pending))
+      ;; A push after it, too.
+      (setf (switchboard-session-seen s) nil
+            (switchboard-session-pr s) (plist-put (copy-sequence (switchboard-session-pr s))
+                                                  :pushed "2026-12-10T13:00:00Z"))
+      (should (eq (switchboard--work-stage s) 'pending)))))
 
 (ert-deftest switchboard-test-asks-the-agent-about-its-work ()
   (switchboard-test--with-session s
@@ -1327,6 +1338,18 @@ from the session's own folder, and wait for git to be read."
           (should (equal (switchboard-session-seen s) '(:sig "a b" :commit "c")))
           (should (eq (switchboard-session-auto-fix s) 'on)))
       (delete-directory dir t))))
+
+(ert-deftest switchboard-test-last-push-is-the-head-commits-time ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktree s tree
+      (let* ((oid (switchboard--git tree "rev-parse" "HEAD"))
+             (switchboard--commit-times (make-hash-table :test 'equal))
+             (table (make-hash-table :test 'equal)))
+        (puthash "fix" (list :number 1 :state 'open :oid oid :feedback '(("x" . "ana"))) table)
+        (puthash "quiet" (list :number 2 :state 'open :oid oid) table)
+        (switchboard--add-pushed (switchboard-session-dir s) table)
+        (should (string-match-p "\\`20[0-9-]+T[0-9:]+Z\\'" (plist-get (gethash "fix" table) :pushed)))
+        (should-not (plist-get (gethash "quiet" table) :pushed))))))
 
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")

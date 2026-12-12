@@ -127,7 +127,8 @@ resume them."
   "Non-nil shows one line per session instead of two."
   :type 'boolean)
 
-(defcustom switchboard-notify '(waiting ready error exited failing changes conflicts approved merged)
+(defcustom switchboard-notify
+  '(waiting ready error exited review failing changes conflicts approved merged)
   "Statuses that raise a macOS notification, unless you're watching the session.
 `exited' only counts a crash or an error exit, not quitting it yourself.
 The rest are where its pull request moved to."
@@ -135,6 +136,7 @@ The rest are where its pull request moved to."
               (const :tag "Finished its turn" ready)
               (const :tag "Errored" error)
               (const :tag "Exited unexpectedly" exited)
+              (const :tag "Someone commented on it" review)
               (const :tag "Its checks failed" failing)
               (const :tag "A reviewer asked for changes" changes)
               (const :tag "It conflicts with its base" conflicts)
@@ -284,7 +286,7 @@ nil notifies once."
                                    (:copier nil))
   id name title named harness root dir branch buffer
   (status 'ready) unread marked task detail tokens resume-id transcript changes pr
-  ahead sig seen auto-fix fix cwd reported worktree head agents
+  ahead seen auto-fix fix cwd reported worktree head agents
   ;; A helper: who started it, and where it is in reporting back.
   parent keep report pending told held last-input heard stalled
   (changed (float-time)) (turn-start (float-time)))
@@ -511,11 +513,11 @@ can only post it."
                         ('waiting (if again
                                       (format "Still needs you, for %s" (switchboard--age s))
                                     "Needs you")) ('ready "Finished") ('error "Errored")
-                        ('exited "Exited") ('failing "Checks failed")
+                        ('exited "Exited") ('failing "Checks failed") ('review "New comments")
                         ('changes "Changes requested") ('conflicts "Conflicts with its base")
                         ('approved "Approved") ('merged "Merged")))
             (body (let ((pr (switchboard-session-pr s)))
-                    (if (memq status '(failing changes conflicts approved merged))
+                    (if (memq status '(review failing changes conflicts approved merged))
                         (format "#%d%s" (plist-get pr :number)
                                 (if (and (eq status 'failing) (plist-get pr :failed))
                                     (concat ": " (string-join (plist-get pr :failed) ", "))
@@ -1163,13 +1165,6 @@ Codex keeps these in an index of its own, not in the rollout."
 (defvar switchboard--git-procs (make-hash-table :test 'equal)
   "Session id to the git process reading its branch and changes.")
 
-(defconst switchboard--sig-script
-  (concat "h=$(git rev-parse -q --verify HEAD) &&"
-          " echo \"sig $h $( (git diff HEAD; git ls-files --others --exclude-standard)"
-          " | git hash-object --stdin)\"")
-  "Prints \"sig HEAD HASH\": the commit, and a hash of the changes on top
-of it.  Two runs print the same only if the work is the same.")
-
 (defconst switchboard--git-script
   (concat "b=$(git branch --show-current 2>/dev/null);"
           ;; Detached: the commit, marked by a space no branch name has.
@@ -1185,12 +1180,11 @@ of it.  Two runs print the same only if the work is the same.")
           " base=$1; [ -n \"$base\" ] || base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD);"
           " for b in main master; do [ -n \"$base\" ] && break;"
           " git rev-parse -q --verify \"refs/heads/$b\" >/dev/null && base=$b; done;"
-          " [ -n \"$base\" ] && echo \"ahead $(git rev-list --count \"$base..HEAD\" 2>/dev/null)\";"
-          " echo \"base $base\"; " switchboard--sig-script)
+          " [ -n \"$base\" ] && echo \"ahead $(git rev-list --count \"$base..HEAD\" 2>/dev/null)\"")
   "One shell run that prints the branch (or \"@ COMMIT\" when detached),
 the diff, new files and whether it's a linked worktree, split by @@;
 then \"ahead N\": the commits HEAD has that its base, the script's
-argument, lacks; \"base BASE\"; and the work's `switchboard--sig-script'.")
+argument, lacks.")
 
 (defun switchboard--base (s)
   "The branch S's work goes into, or nil for the repository's default.
@@ -1209,11 +1203,6 @@ A helper in a worktree of its own branches off its parent's branch."
   "What S's row shows for its branch: its pull request, if it has one,
 which says more in the room a row has; else the branch."
   (or (switchboard--pr-label s) (switchboard--branch-label s)))
-
-(defun switchboard--parse-sig (output)
-  "The \"HEAD HASH\" signature in OUTPUT of `switchboard--sig-script', or nil."
-  (and (string-match "^sig \\([0-9a-f]+ [0-9a-f]+\\)$" output)
-       (match-string 1 output)))
 
 (defun switchboard--parse-ahead (output)
   "The \"ahead N\" count in `switchboard--git-script' OUTPUT, or nil."
@@ -1294,10 +1283,6 @@ A turn can make dozens of edits; this reads git once per burst."
         (let ((ahead (switchboard--parse-ahead output)))
           (unless (eql ahead (switchboard-session-ahead s))
             (setf (switchboard-session-ahead s) ahead)
-            (switchboard--schedule-render)))
-        (let ((sig (switchboard--parse-sig output)))
-          (unless (equal sig (switchboard-session-sig s))
-            (setf (switchboard-session-sig s) sig)
             (switchboard--schedule-render))))
       (switchboard--update-pr s)
       (when (process-get proc 'again)
@@ -1326,22 +1311,35 @@ while a check on one of them is still running.")
 (defconst switchboard--pr-check-again 60
   "Seconds between reads of a repository's pull requests while checks run.")
 
-(defconst switchboard--pr-jq
-  (concat "map({number, head: .headRefName, oid: .headRefOid, state, draft: .isDraft,"
-          " review: .reviewDecision, mergeable,"
-          " comments: ((.comments | length) + ([.reviews[]? | select(.body != \"\")] | length)),"
+(defconst switchboard--pr-jq-all
+  "map({number, head: .headRefName, oid: .headRefOid, state, draft: .isDraft})"
+  "Cuts gh's list of every recent pull request down to what Switchboard reads.")
+
+(defconst switchboard--pr-jq-open
+  (concat "map({number, review: .reviewDecision, mergeable,"
+          " feedback: ([.comments[]? | {at: .createdAt, by: .author.login}]"
+          " + [.reviews[]? | select(.body != \"\" or .state == \"COMMENTED\""
+          " or .state == \"CHANGES_REQUESTED\") | {at: .submittedAt, by: .author.login}]),"
           " checks: [.statusCheckRollup[]? | {name: (.name // .context),"
           " state: (if .status then (if .status == \"COMPLETED\" then .conclusion"
           " else \"PENDING\" end) else .state end)}]})")
-  "Cuts gh's pull requests down to what Switchboard reads.  A check run
-has a status and, once completed, a conclusion; a commit status has a state.")
+  "Cuts gh's list of your open pull requests down to their checks, review
+and feedback.  A check run has a status and, once completed, a
+conclusion; a commit status has a state.")
 
 (defconst switchboard--pr-command
-  (list "gh" "pr" "list" "--state" "all" "--limit" "100"
-        "--json" (concat "number,headRefName,headRefOid,state,isDraft,"
-                         "reviewDecision,mergeable,statusCheckRollup,comments,reviews")
-        "--jq" switchboard--pr-jq)
-  "Reads a repository's newest pull requests, for `switchboard--parse-prs'.")
+  (list "sh" "-c"
+        (concat "all=$(gh pr list --state all --limit 100"
+                " --json number,headRefName,headRefOid,state,isDraft --jq \"$0\") || exit 1;"
+                " echo \"$all\"; echo @@;"
+                " gh pr list --state open --author @me --limit 50"
+                " --json number,reviewDecision,mergeable,statusCheckRollup,comments,reviews"
+                " --jq \"$1\" || true")
+        switchboard--pr-jq-all switchboard--pr-jq-open)
+  "Reads a repository's pull requests, for `switchboard--parse-prs': the
+newest 100, with their state, then your open ones in detail, split by @@.
+In two: comments, reviews and checks of 100 at once are more than
+GitHub answers on a busy repository.")
 
 (defun switchboard--prs-of (root &optional fetch)
   "The pull requests of the repository at ROOT, as last read, or nil.
@@ -1359,7 +1357,7 @@ With FETCH, read them now if they haven't been: that waits on gh."
                                  (cdr switchboard--pr-command)))
                 (when-let* ((table (ignore-errors (switchboard--parse-prs (buffer-string)))))
                   (puthash root (float-time) switchboard--pr-checked)
-                  (puthash root table switchboard--prs)))))))))
+                  (puthash root (switchboard--add-pushed root table) switchboard--prs)))))))))
 
 (defun switchboard--merged-by-pr-p (root branch &optional fetch)
   "Non-nil if BRANCH, in the repository at ROOT, went in through a merged
@@ -1371,6 +1369,53 @@ merged keep it unmerged.  FETCH as `switchboard--prs-of' says."
               ((eq (plist-get pr :state) 'merged))
               (oid (plist-get pr :oid)))
     (switchboard--git root "merge-base" "--is-ancestor" branch oid)))
+
+(defcustom switchboard-pr-bots
+  '("\\[bot\\]\\'" "-bot\\'" "\\`github-actions\\'" "\\`copilot-pull-request-reviewer\\'"
+    "\\`dependabot" "\\`codecov" "\\`coderabbit")
+  "Regexps for the GitHub logins of bots, whose comments aren't for you to review."
+  :type '(repeat regexp))
+
+(defvar switchboard--gh-login 'unknown
+  "Your GitHub login, as gh says: nil if it couldn't say, `unknown'
+before it's asked, `asking' while it is.")
+
+(defun switchboard--read-gh-login ()
+  "Ask gh for your login, in the background, once; then reread pull requests."
+  (when (and (eq switchboard--gh-login 'unknown) (executable-find "gh"))
+    (setq switchboard--gh-login 'asking)
+    (make-process
+     :name "switchboard-gh-login" :noquery t :connection-type 'pipe
+     :buffer (generate-new-buffer " *switchboard-gh-login*")
+     :stderr (make-pipe-process :name " *switchboard-gh-login-stderr*" :noquery t
+                                :filter #'ignore :sentinel #'ignore)
+     :command '("gh" "api" "user" "--jq" ".login")
+     :sentinel (lambda (proc _event)
+                 (unless (process-live-p proc)
+                   (let ((login (with-current-buffer (process-buffer proc)
+                                  (string-trim (buffer-string)))))
+                     (kill-buffer (process-buffer proc))
+                     (setq switchboard--gh-login
+                           (and (zerop (process-exit-status proc)) (not (string-empty-p login))
+                                login))
+                     (mapc #'switchboard--apply-pr switchboard--sessions)
+                     (switchboard--schedule-render)))))))
+
+(defun switchboard--others-feedback-p (by)
+  "Non-nil if feedback by login BY is for you: not yours, and not a bot's."
+  (and by
+       (not (equal by switchboard--gh-login))
+       (not (cl-some (lambda (re) (string-match-p re by)) switchboard-pr-bots))))
+
+(defun switchboard--new-feedback (pr &optional opened)
+  "The feedback on PR for you since its last push and since you OPENED it.
+Others' comments and reviews, as (AT . BY), newest last.  Times are ISO
+8601 in UTC, which compare as strings."
+  (let ((since (car (sort (delq nil (list (plist-get pr :pushed) opened)) :reverse t))))
+    (cl-remove-if-not (pcase-lambda (`(,at . ,by))
+                        (and at (or (null since) (string> at since))
+                             (switchboard--others-feedback-p by)))
+                      (plist-get pr :feedback))))
 
 (defun switchboard--checks-state (checks)
   "`failing', `pending' or `passing', summing up CHECKS; nil if none."
@@ -1386,38 +1431,72 @@ merged keep it unmerged.  FETCH as `switchboard--prs-of' says."
            'pending)
           (t 'passing))))
 
-(defun switchboard--parse-prs (json)
-  "Pull requests from gh's JSON, cut down by `switchboard--pr-jq', as a
-hash table from head branch to (:number N :state STATE :draft BOOL
-:review REVIEW :conflicts BOOL :checks CHECKS :failed NAMES :oid OID
-:comments N).  OID is the commit the pull request's branch was at; N
-counts its comments and the reviews that say something.  STATE is
-`open', `merged' or `closed'; REVIEW `changes', `approved' or nil;
-CHECKS as `switchboard--checks-state' says.  The newest pull request
+(defun switchboard--parse-prs (output)
+  "Pull requests from OUTPUT of `switchboard--pr-command', as a hash table
+from head branch to (:number N :state STATE :draft BOOL :oid OID), and
+for your open ones also :review REVIEW :conflicts BOOL :checks CHECKS
+:failed NAMES :comments N :feedback ((AT . BY) ...).  STATE is `open',
+`merged' or `closed'; OID the commit its branch is at; REVIEW `changes',
+`approved' or nil; CHECKS as `switchboard--checks-state' says.  FEEDBACK
+is its comments and the reviews that say something, inline or not, as
+when and by whom, in ISO 8601; N is how many.  The newest pull request
 from a branch wins, and gh lists the newest first."
-  (let ((table (make-hash-table :test 'equal)))
-    (dolist (pr (json-parse-string json :object-type 'alist :array-type 'list
-                                   :null-object nil :false-object nil))
-      (let ((head (alist-get 'head pr))
-            (checks (alist-get 'checks pr)))
+  (pcase-let* ((`(,all ,open . ,_) (split-string output "^@@\n"))
+               (parse (lambda (json) (json-parse-string json :object-type 'alist :array-type 'list
+                                                        :null-object nil :false-object nil)))
+               (details (make-hash-table))
+               (table (make-hash-table :test 'equal)))
+    (dolist (pr (ignore-errors (funcall parse open)))
+      (puthash (alist-get 'number pr) pr details))
+    (dolist (pr (funcall parse all))
+      (let* ((head (alist-get 'head pr))
+             (more (gethash (alist-get 'number pr) details))
+             (checks (alist-get 'checks more)))
         (unless (gethash head table)
           (puthash head
-                   (list :number (alist-get 'number pr)
-                         :state (intern (downcase (alist-get 'state pr)))
-                         :draft (alist-get 'draft pr)
-                         :review (pcase (alist-get 'review pr)
-                                   ("CHANGES_REQUESTED" 'changes) ("APPROVED" 'approved))
-                         :conflicts (equal (alist-get 'mergeable pr) "CONFLICTING")
-                         :checks (switchboard--checks-state checks)
-                         :failed (cl-loop for c in checks
-                                          when (member (alist-get 'state c)
-                                                       '("FAILURE" "ERROR" "TIMED_OUT"
-                                                         "ACTION_REQUIRED" "STARTUP_FAILURE"))
-                                          collect (alist-get 'name c))
-                         :oid (alist-get 'oid pr)
-                         :comments (or (alist-get 'comments pr) 0))
+                   (append
+                    (list :number (alist-get 'number pr)
+                          :state (intern (downcase (alist-get 'state pr)))
+                          :draft (alist-get 'draft pr)
+                          :oid (alist-get 'oid pr))
+                    (when more
+                      (list :review (pcase (alist-get 'review more)
+                                      ("CHANGES_REQUESTED" 'changes) ("APPROVED" 'approved))
+                            :conflicts (equal (alist-get 'mergeable more) "CONFLICTING")
+                            :checks (switchboard--checks-state checks)
+                            :failed (cl-loop for c in checks
+                                             when (member (alist-get 'state c)
+                                                          '("FAILURE" "ERROR" "TIMED_OUT"
+                                                            "ACTION_REQUIRED" "STARTUP_FAILURE"))
+                                             collect (alist-get 'name c))
+                            :comments (length (alist-get 'feedback more))
+                            :feedback (mapcar (lambda (f) (cons (alist-get 'at f) (alist-get 'by f)))
+                                              (alist-get 'feedback more)))))
                    table))))
     table))
+
+(defvar switchboard--commit-times (make-hash-table :test 'equal)
+  "Commit id to when it was committed, in ISO 8601 UTC, or `none'.")
+
+(defun switchboard--add-pushed (root table)
+  "Give each pull request in TABLE with feedback :pushed, when its head
+commit was made, as git at ROOT says: what came after it is new."
+  (maphash (lambda (_head pr)
+             (when-let* (((plist-get pr :feedback))
+                         (oid (plist-get pr :oid))
+                         (time (or (gethash oid switchboard--commit-times)
+                                   (puthash oid
+                                            (if-let* ((epoch (switchboard--git root "show" "-s"
+                                                                               "--format=%ct" oid))
+                                                      ((string-match-p "\\`[0-9]+\\'" epoch)))
+                                                (format-time-string
+                                                 "%FT%TZ" (string-to-number epoch) t)
+                                              'none)
+                                            switchboard--commit-times)))
+                         ((stringp time)))
+               (plist-put pr :pushed time)))
+           table)
+  table)
 
 (defun switchboard--pr-branch-p (branch)
   "Non-nil if a pull request from BRANCH would be a session's own: not
@@ -1446,8 +1525,8 @@ pull requests, and an old one doesn't go away."
   "S's pull request changed from OLD to NEW: tell you if it moved to a
 stage you're notified of, and have its agent fix it if that's on.  Not
 when it's first seen: that's no news."
-  (let ((was (switchboard--pr-stage old))
-        (now (switchboard--pr-stage new)))
+  (let ((was (switchboard--pr-stage old (switchboard--opened s)))
+        (now (switchboard--pr-stage new (switchboard--opened s))))
     (unless (and (eq was now) (eql (plist-get old :number) (plist-get new :number)))
       (when (and old (memq now switchboard-notify))
         (switchboard--notify s now))
@@ -1464,6 +1543,7 @@ now, and from a new one if that's over a minute old, or FORCE."
   "Read the pull requests of the repository at ROOT with one gh call, in
 the background, and give each of its sessions its own.  Not again within
 50 seconds unless FORCE."
+  (switchboard--read-gh-login)                ; to tell your comments apart
   (let ((checked (gethash root switchboard--pr-checked)))
     (unless (or (process-live-p (gethash root switchboard--pr-procs))
                 (not (executable-find "gh"))
@@ -1492,7 +1572,7 @@ the background, and give each of its sessions its own.  Not again within
     ;; A failed read (offline, not a GitHub repo) keeps what was known.
     (when-let* (((eq (process-exit-status proc) 0))
                 (table (ignore-errors (switchboard--parse-prs output))))
-      (puthash root table switchboard--prs)
+      (puthash root (switchboard--add-pushed root table) switchboard--prs)
       (let ((sessions (cl-remove-if-not (lambda (s) (equal (switchboard-session-root s) root))
                                         switchboard--sessions)))
         (mapc #'switchboard--apply-pr sessions)
@@ -2721,59 +2801,49 @@ One of `open', `draft', `merged' or `closed'."
 
 (defun switchboard--work-stage (s)
   "How far S's work has got, whatever its agent is doing, or nil.
-From its pull request: `merged', `closed', and while it's open,
-`failing', `changes' (requested), `conflicts', `review', `pending'
-(checks running), `approved', `draft' or `open', the first that applies.
-Without one, `review' if it has changes you haven't reviewed, else
+From its pull request, as `switchboard--pr-stage' says.  Without one,
 `committed' if its branch is ahead of its base."
-  (let ((stage (switchboard--pr-stage (switchboard-session-pr s))))
-    (cond ((memq stage '(merged closed failing changes conflicts)) stage)
-          ((switchboard--to-review-p s) 'review)
-          (stage)
+  (let ((stage (switchboard--pr-stage (switchboard-session-pr s) (switchboard--opened s))))
+    (cond (stage)
           ((and (switchboard--pr-branch-p (switchboard-session-branch s))
                 (> (or (switchboard-session-ahead s) 0) 0))
            'committed))))
 
-(defun switchboard--pr-stage (pr)
-  "Where pull request PR stands, as `switchboard--work-stage' names it."
+(defun switchboard--pr-stage (pr &optional opened)
+  "Where pull request PR stands: `merged', `closed', and while it's open,
+`review' (others commented since its last push and since you OPENED it),
+`failing' (checks), `conflicts', `changes' (requested), `approved',
+`pending' (checks running), `draft' or `open', the first that applies."
   (pcase (plist-get pr :state)
     ('merged 'merged)
     ('closed 'closed)
-    ('open (cond ((eq (plist-get pr :checks) 'failing) 'failing)
-                 ((eq (plist-get pr :review) 'changes) 'changes)
+    ('open (cond ((switchboard--new-feedback pr opened) 'review)
+                 ((eq (plist-get pr :checks) 'failing) 'failing)
                  ((plist-get pr :conflicts) 'conflicts)
-                 ((eq (plist-get pr :checks) 'pending) 'pending)
+                 ((eq (plist-get pr :review) 'changes) 'changes)
                  ((eq (plist-get pr :review) 'approved) 'approved)
+                 ((eq (plist-get pr :checks) 'pending) 'pending)
                  ((plist-get pr :draft) 'draft)
                  (t 'open)))))
 
-(defun switchboard--has-work-p (s)
-  "Non-nil if S has changes of its own: uncommitted, or commits on a
-branch of its own that its base lacks."
-  (or (switchboard-session-changes s)
-      (and (switchboard--pr-branch-p (switchboard-session-branch s))
-           (> (or (switchboard-session-ahead s) 0) 0))))
+(defun switchboard--opened (s)
+  "When you last opened S's pull request, in ISO 8601, or nil."
+  (plist-get (switchboard-session-seen s) :opened))
 
-(defun switchboard--to-review-p (s)
-  "Non-nil if S has work that changed since you last reviewed it."
-  (and (switchboard--has-work-p s)
-       (switchboard-session-sig s)
-       (not (equal (switchboard-session-sig s) (plist-get (switchboard-session-seen s) :sig)))))
-
-(defcustom switchboard-attention '(failing changes conflicts review approved committed merged)
+(defcustom switchboard-attention '(review failing changes conflicts approved committed merged)
   "Where a finished session's work can stand that makes it yours.
 \\[switchboard-next-attention] goes to these after prompts and errors, and
 the header counts them."
   :type '(set (const :tag "Its checks failed" failing)
               (const :tag "A reviewer asked for changes" changes)
               (const :tag "It conflicts with its base" conflicts)
-              (const :tag "Changes you haven't reviewed" review)
+              (const :tag "New comments on its pull request" review)
               (const :tag "Approved, to merge" approved)
               (const :tag "Committed, with no pull request" committed)
               (const :tag "Merged, to close" merged)))
 
 (defconst switchboard--attention-order
-  '(waiting error failing changes conflicts unread review approved committed merged)
+  '(waiting error review failing changes conflicts unread approved committed merged)
   "What a session can need from you, most urgent first.")
 
 (defun switchboard--attention (s)
@@ -2834,15 +2904,16 @@ work needs you, which goes under `fix', `committed' or `approved'."
 None when its label already says it, but for the commits' count."
   (pcase (let ((stage (switchboard--work-stage s)))
            (and (or (eq stage 'committed) (not (eq stage (switchboard--shown-status s))))
-                ;; Changes made while it works are for when it's done.
-                (not (eq stage 'review))
                 stage))
     ('failing '("✗ CI" . switchboard-failing))
     ('pending '("○ CI" . switchboard-pending))
     ('changes '("↺ changes" . switchboard-changes))
     ('conflicts '("≠ conflicts" . switchboard-conflicts))
     ('approved '("✓ approved" . switchboard-approved))
-    ('committed (cons (format "↑%d" (switchboard-session-ahead s)) 'switchboard-committed))))
+    ('committed (cons (format "↑%d" (switchboard-session-ahead s)) 'switchboard-committed))
+    ('review (cons (format "%d new" (length (switchboard--new-feedback
+                                             (switchboard-session-pr s) (switchboard--opened s))))
+                   'switchboard-review))))
 
 (defun switchboard--shown-status (s)
   "S's status as the list shows it: while it's idle and you've seen its
@@ -2877,7 +2948,8 @@ needing you shows on its parent too, which may be collapsed over it."
 (defun switchboard--label-parts (s)
   "S's label as ((TEXT . FACE) ...): its status, how many subagents it
 has running, and for an exited or paused session whose work stands
-somewhere for you (failed, merged...), \" | \" and that too."
+somewhere for you (failed, merged...), \" | \" and that too.  Idle with
+its work at a stage, it's READY and that stage: READY · DRAFT PR."
   (let* ((agents (+ (switchboard--live-agents s) (switchboard--live-helpers s)))
          (shown (switchboard--shown-status s))
          (stage (switchboard--work-stage s))
@@ -2888,7 +2960,12 @@ somewhere for you (failed, merged...), \" | \" and that too."
                   ((pred (lambda (k) (assq k switchboard--stage-labels)))
                    (alist-get shown switchboard--stage-labels))
                   (_ (if (switchboard-session-unread s) "READY · NEW" "READY")))))
-    (cons (cons status (switchboard--face s))
+    (append
+     (if (and (assq shown switchboard--stage-labels)
+              (eq (switchboard-session-status s) 'ready))
+         ;; Idle with its work somewhere: READY, then where.
+         `(("READY" . switchboard-ready) (" · " . shadow) (,status . ,(switchboard--face s)))
+       (list (cons status (switchboard--face s))))
           (append
            (when-let* ((fix (switchboard--fix-label s)))
              `((" · " . shadow) (,fix . switchboard-failing)))
@@ -2901,9 +2978,14 @@ somewhere for you (failed, merged...), \" | \" and that too."
                      . ,(intern (format "switchboard-%s" stage))))))))))
 
 (defun switchboard--stage-detail (s)
-  "What the row says beside its stage: the checks that failed."
-  (when (eq (switchboard--shown-status s) 'failing)
-    (string-join (plist-get (switchboard-session-pr s) :failed) ", ")))
+  "What the row says beside its stage: the checks that failed, or how many
+new comments there are, and from whom."
+  (pcase (switchboard--shown-status s)
+    ('failing (string-join (plist-get (switchboard-session-pr s) :failed) ", "))
+    ('review (let ((new (switchboard--new-feedback (switchboard-session-pr s)
+                                                   (switchboard--opened s))))
+               (format "%d new from %s" (length new)
+                       (string-join (delete-dups (mapcar #'cdr new)) ", "))))))
 
 (defun switchboard--label (s)
   (mapconcat #'car (switchboard--label-parts s)))
@@ -4507,7 +4589,9 @@ turns, and the rest of `switchboard-attention'."
       ('changes (format "changes requested on #%d" (plist-get pr :number)))
       ('conflicts (format "#%d conflicts with its base" (plist-get pr :number)))
       ('approved (format "#%d is approved" (plist-get pr :number)))
-      ('review "changes you haven't reviewed; d shows them")
+      ('review (let ((n (length (switchboard--new-feedback pr (switchboard--opened s)))))
+                 (format "%d new comment%s on #%d; o opens it"
+                         n (if (= n 1) "" "s") (plist-get pr :number))))
       ('committed (format "%d commit%s with no pull request" (switchboard-session-ahead s)
                           (if (= 1 (switchboard-session-ahead s)) "" "s")))
       ('merged (format "#%d is merged; x closes it" (plist-get pr :number)))
@@ -4901,7 +4985,7 @@ On a recently closed one, reopen it."
           " && GIT_INDEX_FILE=$i git add -A"
           " && t=$(GIT_INDEX_FILE=$i git write-tree); rm -f \"$i\"; [ -n \"$t\" ]"
           " && git -c user.name=Switchboard -c user.email=switchboard@localhost"
-          " commit-tree \"$t\" -p HEAD -m \"Switchboard: the work as you reviewed it\"")
+          " commit-tree \"$t\" -p HEAD -m \"Switchboard: the worktree as it is\"")
   "Prints a commit of the worktree as it is, new files included, on top of
 HEAD.  It's built in a copy of the index, so the real one isn't touched.")
 
@@ -4913,43 +4997,16 @@ HEAD.  It's built in a copy of the index, so the real one isn't touched.")
            (let ((out (string-trim (buffer-string))))
              (and (string-match-p "\\`[0-9a-f]+\\'" out) out))))))
 
-(defun switchboard--mark-reviewed (s &optional commit)
-  "Remember S's work as it is now as reviewed: TO REVIEW waits for it to change.
-COMMIT, or a new one, holds the work as it is; it's kept under
-refs/switchboard/ for the next diff to start from."
+(defun switchboard-diff (s)
+  "Show S's changes against its base: its commits and what's uncommitted,
+new files included.  In magit if you have it."
+  (interactive (list (switchboard--at-point)))
   (let* ((dir (switchboard--work-dir s))
-         (sig (with-temp-buffer
-                (let ((default-directory dir))
-                  (call-process "sh" nil t nil "-c" switchboard--sig-script)
-                  (switchboard--parse-sig (buffer-string)))))
-         (commit (or commit (switchboard--snapshot dir))))
-    (when commit
-      (switchboard--git dir "update-ref" (concat "refs/switchboard/seen/" (switchboard-session-id s))
-                        commit))
-    (setf (switchboard-session-seen s) (list :sig sig :commit commit :time (float-time))
-          (switchboard-session-sig s) sig
-          (switchboard-session-unread s) nil)
-    (switchboard--save-soon)
-    (switchboard--schedule-render)))
-
-(defun switchboard-diff (s &optional whole)
-  "Show S's changes since you last looked, and remember them as reviewed.
-The first time, or with a prefix argument (WHOLE), all of its branch's
-changes against its base.  New files are in it too.  In magit if you
-have it."
-  (interactive (list (switchboard--at-point) current-prefix-arg))
-  (let* ((dir (switchboard--work-dir s))
-         (seen (plist-get (switchboard-session-seen s) :commit))
          (base (switchboard--base-ref s))
-         (from (or (and (not whole) seen
-                        (switchboard--git-string dir "rev-parse" "-q" "--verify" seen)
-                        seen)
-                   (and base (switchboard--git-string dir "merge-base" base "HEAD"))
-                   "HEAD"))
+         (from (or (and base (switchboard--git-string dir "merge-base" base "HEAD")) "HEAD"))
          (to (progn (unless (switchboard--git-string dir "rev-parse" "--git-dir")
                       (user-error "%s isn't in a git repository" (switchboard--title s)))
                     (or (switchboard--snapshot dir) "HEAD"))))
-    (switchboard--mark-reviewed s to)
     (select-window (switchboard--main-window))
     (if (fboundp 'magit-diff-range)
         (let ((default-directory dir)) (magit-diff-range (concat from ".." to)))
@@ -4963,9 +5020,7 @@ have it."
             (call-process "git" nil t nil "diff" from to)
             (goto-char (point-min))
             (setq buffer-read-only t)))
-        (switch-to-buffer buf)))
-    (message "%s: %s" (switchboard--title s)
-             (if (and seen (not whole)) "changes since you last looked" "all of its changes"))))
+        (switch-to-buffer buf)))))
 
 (defun switchboard--ask-text (s stage)
   "What to ask S's agent to do about its work at STAGE, or nil."
@@ -4984,6 +5039,9 @@ have it."
       ('conflicts
        (format "Pull request #%d conflicts with its base branch. Rebase onto it, resolve the conflicts, and push."
                n))
+      ('review
+       (format "There are new comments on pull request #%d. Read them with `gh pr view %d --comments` and `gh api repos/{owner}/{repo}/pulls/%d/comments`, address them, and push."
+               n n n))
       ('committed
        "Push this branch and open a pull request for it with `gh pr create`."))))
 
@@ -5025,7 +5083,8 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
     (when-let* ((stage (plist-get fix :want))
                 ((switchboard--auto-fix-p s))
                 ((< (plist-get fix :tries) switchboard-auto-fix-tries))
-                ((eq (switchboard--pr-stage (switchboard-session-pr s)) stage))
+                ((eq (switchboard--pr-stage (switchboard-session-pr s) (switchboard--opened s))
+                     stage))
                 ((buffer-live-p (switchboard-session-buffer s)))
                 ((eq (switchboard-session-status s) 'ready)))
       (let ((quiet (- (float-time) (or (switchboard-session-last-input s) 0))))
@@ -5072,8 +5131,17 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
                                 (when (> (buffer-size (process-buffer proc)) 0)
                                   (display-buffer (process-buffer proc))))))))
 
+(defun switchboard--mark-opened (s)
+  "You opened S's pull request now: what was said on it before isn't new."
+  (setf (switchboard-session-seen s)
+        (plist-put (copy-sequence (switchboard-session-seen s))
+                   :opened (format-time-string "%FT%TZ" nil t)))
+  (switchboard--save-soon)
+  (switchboard--schedule-render))
+
 (defun switchboard-open-pr (s)
-  "Open S's pull request in the browser.  With none yet, push S's branch
+  "Open S's pull request in the browser, which also clears TO REVIEW until
+someone comments again.  With none yet, push S's branch
 and open GitHub's page for making one.  On main or master, or no branch,
 open the repository instead.  Its worktree, if it has one, is where the
 branch is read."
@@ -5087,7 +5155,8 @@ branch is read."
       (let ((default-directory (switchboard--work-dir s)))
         (switchboard--gh "repo" "view" "--web")))
      (pr
-      (switchboard--gh-pr s "view" "--web" (number-to-string (plist-get pr :number))))
+      (switchboard--gh-pr s "view" "--web" (number-to-string (plist-get pr :number)))
+      (switchboard--mark-opened s))
      (t
       (let ((default-directory (switchboard--work-dir s))
             (buf (get-buffer-create "*switchboard-gh*")))
@@ -5106,21 +5175,14 @@ branch is read."
                          (message "Couldn't open a pull request for %s" branch))))))))))
 
 (transient-define-suffix switchboard--act-diff ()
-  :description (lambda ()
-                 (if (plist-get (switchboard-session-seen (switchboard--act-session)) :commit)
-                     "Diff since you last looked" "Diff of all its changes"))
+  :description "Diff of its changes"
   (interactive)
   (switchboard-diff (switchboard--act-session)))
-
-(transient-define-suffix switchboard--act-seen ()
-  "Remember its changes as reviewed without looking."
-  :description "Mark its changes as reviewed"
-  (interactive)
-  (switchboard--mark-reviewed (switchboard--act-session)))
 
 (transient-define-suffix switchboard--act-ask ()
   :description (lambda ()
                  (pcase (switchboard--work-stage (switchboard--act-session))
+                   ('review "Ask the agent to address the new comments")
                    ('failing "Ask the agent to fix the failed checks")
                    ('changes "Ask the agent to make the requested changes")
                    ('conflicts "Ask the agent to rebase and resolve the conflicts")
@@ -5154,7 +5216,8 @@ branch is read."
     (setf (switchboard-session-auto-fix s) (if (switchboard--auto-fix-p s) 'off 'on))
     (switchboard--save-soon)
     (when (switchboard--auto-fix-p s)
-      (switchboard--auto-fix-stage s (switchboard--pr-stage (switchboard-session-pr s))))))
+      (switchboard--auto-fix-stage
+       s (switchboard--pr-stage (switchboard-session-pr s) (switchboard--opened s))))))
 
 (transient-define-suffix switchboard--act-close ()
   :description "Close the session"
@@ -5179,9 +5242,9 @@ branch is read."
   "Do the next thing with the work of the session at point: review its
 changes, ask its agent to fix or ship them, or close it once merged."
   [:description switchboard--act-description
-   ("." switchboard--act-ask :if (lambda () (switchboard--act-stage-p 'failing 'changes 'conflicts 'committed)))
+   ("." switchboard--act-ask
+    :if (lambda () (switchboard--act-stage-p 'review 'failing 'changes 'conflicts 'committed)))
    ("d" switchboard--act-diff)
-   ("s" switchboard--act-seen :if (lambda () (switchboard--act-stage-p 'review)))
    ("c" switchboard--act-checks :if (lambda () (eq (plist-get (switchboard-session-pr (switchboard--act-session)) :state) 'open)))
    ("o" switchboard--act-browse)
    ("a" switchboard--act-auto-fix :if switchboard--act-pr)
@@ -5361,7 +5424,7 @@ since `defvar-keymap' and `defface' keep existing values."
     (switchboard-resume "Resume an exited or paused session, or reopen a closed one")
     (switchboard-kill "Kill it (it's listed as recently closed); on a closed one, forget it")
     (switchboard-prune-worktrees "Remove worktrees no session uses")
-    (switchboard-diff "Its changes since you last looked; with C-u, its whole branch")
+    (switchboard-diff "Its changes against its base, new files included")
     (switchboard-act "What to do next with its work: review, fix, ship or close it")
     (switchboard-open-pr "Open its pull request, or push it and open one; on main, its repository")
     (switchboard-mark "Toggle its broadcast mark")
