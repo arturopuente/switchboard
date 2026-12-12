@@ -110,7 +110,7 @@
 (defun shots-ago (sec) (- (float-time) sec))
 
 (cl-defun shots-mk (id title harness status &key project worktree branch pr changes ahead tokens
-                       age detail parent agents unread tx sig)
+                       age detail parent agents unread tx)
   "A sample session.  PROJECT is its folder under ~/dev/, WORKTREE its own
 under ~/.worktrees/PROJECT/, TX its transcript; the rest are its slots."
   (let* ((root (shots-dir-of (concat "dev/" project "/")))
@@ -119,7 +119,7 @@ under ~/.worktrees/PROJECT/, TX its transcript; the rest are its slots."
              :id id :name (or worktree id) :title title :named t :harness harness :status status
              :root root :dir dir :branch branch :worktree (and worktree t) :pr pr :changes changes
              :ahead ahead :tokens tokens :detail detail :parent parent :agents agents
-             :unread unread :sig sig :changed (shots-ago (or age 60))
+             :unread unread :changed (shots-ago (or age 60))
              :turn-start (shots-ago (or age 60)))))
     (when tx (puthash id tx shots-tx))
     (make-directory dir t)

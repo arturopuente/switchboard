@@ -68,7 +68,7 @@ emacsclient -s sbshots --eval '(shots-scene-stages)'
 | `subagents` | Subagents listed under a session, one asking for permission, and a bar under another |
 | `new-session` | The new-session menu |
 | `stages` | The list grouped by stage, beside a session whose checks failed |
-| `review` | `d`'s diff of what a session changed since you last looked, in a real repository |
+| `review` | A session whose pull request has new comments, beside `d`'s diff of its changes, in a real repository |
 | `next-step` | The `.` menu on a session whose checks failed |
 | `auto-fix` | A session fixing its failed checks on its own, with the request Switchboard typed in |
 | `menubar` | The menu bar icon working, with a pull request to fix, and with sessions that need you, as `menubar-STATE.png`; and its menu, as `menubar-menu.png`. Light only: the menu bar follows macOS, not Emacs |

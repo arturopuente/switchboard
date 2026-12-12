@@ -3,6 +3,12 @@
 ;; shoot.sh calls these by name, in the Emacs setup.el made.  Each builds
 ;; its sample sessions from scratch.  See ../README.md.
 
+(defun shots-commented-pr (n)
+  "Pull request N, with two comments from Dana since its last push."
+  (list :number n :state 'open :checks 'passing :pushed "2026-12-12T09:00:00Z" :comments 3
+        :feedback '(("2026-12-12T08:30:00Z" . "dana") ("2026-12-12T10:12:00Z" . "dana")
+                    ("2026-12-12T10:14:00Z" . "dana"))))
+
 (defconst shots-size '(1400 . 1040) "The frame's size in pixels, title bar aside.")
 
 (defun shots-overview-sessions ()
@@ -26,7 +32,8 @@
              :agents (list (shots-agent "b1" "general-purpose" "Backfill cursors" "Bash" 'running 300 t)
                            (shots-agent "b2" "Explore" "Find list endpoints" "Grep" 'running 200 t)))
    (shots-mk "newt" "Investigate slow search" 'pi 'ready :project "orders-api" :worktree "newt"
-             :branch "sb/newt" :changes '(6 1 1) :sig "1 2" :tokens 9000 :age 1500 :tx "search")
+             :branch "sb/newt" :tokens 9000 :age 1500 :tx "search"
+             :pr (shots-commented-pr 93))
    (shots-mk "moth" "Move settings to TOML" 'codex 'error :project "orders-api" :worktree "moth"
              :branch "sb/moth" :tokens 12000 :age 180 :detail "Overloaded" :tx "idle")
    (shots-mk "swan" "Remove old invoices flag" 'claude 'ready :project "billing" :worktree "swan"
@@ -84,7 +91,8 @@
              :branch "sb/lark" :tokens 88000 :age 300 :tx "react"
              :pr '(:number 412 :state open :checks failing :failed ("test/unit") :comments 3))
    (shots-mk "newt" "Investigate slow search" 'pi 'ready :project "orders-api" :worktree "newt"
-             :branch "sb/newt" :changes '(6 1 1) :sig "1 2" :tokens 9000 :age 1500 :tx "search")
+             :branch "sb/newt" :tokens 9000 :age 1500 :tx "search"
+             :pr (shots-commented-pr 93))
    (shots-mk "otter" "Onboarding copy" 'claude 'ready :project "storefront" :worktree "otter"
              :branch "sb/otter" :ahead 3 :tokens 14000 :age 2400 :tx "idle")
    (shots-mk "jay" "Bump the Stripe SDK" 'codex 'ready :project "billing" :worktree "jay"
@@ -128,14 +136,15 @@
   (shots-show "lark"))
 
 (defun shots-scene-review ()
-  "d's diff of what a session changed since you last looked, in a real repository."
+  "A session with new comments on its pull request, beside d's diff of its
+changes: a real repository, with a commit and some uncommitted work."
   (shots-scene-stages)
   (let* ((newt (switchboard--find "newt"))
          (dir (switchboard-session-dir newt))
          (migration (expand-file-name "db/migrations/0042_products_name_trgm.sql" dir)))
-    ;; A fresh repository: the branch's first commit is what you looked at.
     (delete-directory (expand-file-name ".git" dir) t)
-    (dolist (f (directory-files dir t "\\`[^.]")) (if (file-directory-p f) (delete-directory f t) (delete-file f)))
+    (dolist (f (directory-files dir t "\\`[^.]"))
+      (if (file-directory-p f) (delete-directory f t) (delete-file f)))
     (make-directory (file-name-directory migration) t)
     (make-directory (expand-file-name "test" dir) t)
     (with-temp-file (expand-file-name "schema.sql" dir) (insert "CREATE TABLE products (name text);\n"))
@@ -146,28 +155,19 @@
     (with-temp-file migration
       (insert "-- Product search matches names by trigram.\n"
               "CREATE EXTENSION IF NOT EXISTS pg_trgm;\n"
-              "CREATE INDEX products_name_trgm ON products USING gin (name gin_trgm_ops);\n"))
-    (shots-git dir "add" "-A")
-    (shots-git dir "commit" "-qm" "Add the trigram index back")
-    (switchboard--mark-reviewed newt)
-    ;; What it did since.
-    (with-temp-file migration
-      (insert "-- Product search matches names by trigram.\n"
-              "CREATE EXTENSION IF NOT EXISTS pg_trgm;\n"
               "CREATE INDEX CONCURRENTLY products_name_trgm\n"
               "  ON products USING gin (name gin_trgm_ops);\n"))
+    (shots-git dir "add" "-A")
+    (shots-git dir "commit" "-qm" "Add the trigram index back")
+    ;; Answering Dana's comment, not committed yet.
     (with-temp-file (expand-file-name "test/search_speed.test.ts" dir)
       (insert "it(\"finds red shoes in under 50 ms\", async () => {\n"
               "  const start = performance.now();\n"
               "  await searchProducts(\"red shoes\");\n"
               "  expect(performance.now() - start).toBeLessThan(50);\n"
               "});\n"))
-    (setf (switchboard-session-sig newt) "3 4"
-          (switchboard-session-changes newt) '(2 1 1))
     (shots-show "newt" t)
     (switchboard-diff newt)
-    ;; Git isn't read here: what it would find, the commit ahead of main.
-    (setf (switchboard-session-ahead newt) 1)
     (switchboard--render)))
 
 ;;;; The menu bar app

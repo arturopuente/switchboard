@@ -23,7 +23,7 @@ The screenshots show sample data in Emacs's built-in Modus themes. Each has a da
 | READY | It finished and waits for your next prompt |
 | EXITED | The process is gone; `r` resumes it |
 
-Once you've seen a turn, an idle session shows where its work stands instead of READY:
+Once you've seen a turn, an idle session shows where its work stands after READY, as in READY · DRAFT PR:
 
 | Status | Meaning |
 | --- | --- |
@@ -31,6 +31,7 @@ Once you've seen a turn, an idle session shows where its work stands instead of 
 | PR OPEN, DRAFT PR | Its pull request is open, with nothing running or asked of it |
 | CHECKS RUNNING | Checks are running on its pull request |
 | CHECKS FAILED | A check failed; the row names it |
+| TO REVIEW | Someone commented on its pull request since its last push and since you last opened it |
 | CHANGES REQUESTED | A reviewer asked for changes |
 | CONFLICTS | Its pull request conflicts with its base |
 | APPROVED | Its pull request is approved, ready for you to merge |
@@ -47,14 +48,14 @@ A session with a branch of its own gets a third line on its row: its worktree an
 
 </details>
 
-TO REVIEW comes before them all: the session has changes you haven't looked at. `d` shows them, starting where you last looked, new files included, and remembers that you've seen them; `C-u d` shows all of its branch.
+TO REVIEW comes before them all. It counts comments and reviews, inline ones included, but not yours or bots' (`switchboard-pr-bots`). Opening the pull request with `o` clears it until someone comments again. `d` shows a session's changes against its base, new files included.
 
-![The diff of a session's changes since you last looked, beside the list](docs/screenshots/review-light.png)
+![A session whose pull request has new comments, TO REVIEW, beside the diff of its changes](docs/screenshots/review-light.png)
 
 <details>
 <summary>Dark theme</summary>
 
-![The diff of a session's changes since you last looked, beside the list, in a dark theme](docs/screenshots/review-dark.png)
+![A session whose pull request has new comments, TO REVIEW, beside the diff of its changes, in a dark theme](docs/screenshots/review-dark.png)
 
 </details>
 
