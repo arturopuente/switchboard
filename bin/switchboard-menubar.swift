@@ -268,7 +268,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let font = NSFont.menuFont(ofSize: 0)
         let small = NSFont.systemFont(ofSize: font.pointSize - 2, weight: .semibold)
         let para = NSMutableParagraphStyle()
-        para.tabStops = [NSTextTab(textAlignment: .right, location: 380)]
+        para.tabStops = [NSTextTab(textAlignment: .right, location: 460)]
         para.lineBreakMode = .byTruncatingMiddle
 
         var group: String?
