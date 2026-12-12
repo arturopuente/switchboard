@@ -1309,6 +1309,25 @@ from the session's own folder, and wait for git to be read."
         (let ((switchboard-compact t))
           (should-not (switchboard--third-line-p s)))))))
 
+(ert-deftest switchboard-test-load-drops-values-of-the-wrong-kind ()
+  ;; Saved while its record was misread: each value one slot over.
+  (let* ((dir (file-name-as-directory (make-temp-file "switchboard-test" t)))
+         (s (switchboard--session-create :id "otter" :name "otter" :root dir :dir dir
+                                         :seen t :auto-fix "/x/" :cwd t :pr '(:x 1))))
+    (unwind-protect
+        (progn
+          (switchboard--sanitize s)
+          (should-not (switchboard-session-seen s))
+          (should-not (switchboard-session-auto-fix s))
+          (should-not (switchboard-session-cwd s))
+          (should-not (switchboard-session-pr s))
+          (setf (switchboard-session-seen s) '(:sig "a b" :commit "c")
+                (switchboard-session-auto-fix s) 'on)
+          (switchboard--sanitize s)
+          (should (equal (switchboard-session-seen s) '(:sig "a b" :commit "c")))
+          (should (eq (switchboard-session-auto-fix s) 'on)))
+      (delete-directory dir t))))
+
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
   (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
                  '("sb/heron" 4 1 0))))

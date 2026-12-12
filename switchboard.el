@@ -2015,6 +2015,19 @@ and no SubagentStop follows."
 
 (add-hook 'kill-emacs-hook (lambda () (when switchboard--sessions (switchboard--save))))
 
+(defun switchboard--sanitize (s)
+  "Drop saved values of S's that can't be right: a session saved while its
+record was misread holds one slot's value in another."
+  (unless (and (listp (switchboard-session-seen s))
+               (cl-evenp (length (switchboard-session-seen s))))
+    (setf (switchboard-session-seen s) nil))
+  (unless (memq (switchboard-session-auto-fix s) '(nil on off))
+    (setf (switchboard-session-auto-fix s) nil))
+  (unless (or (null (switchboard-session-pr s)) (plist-get (switchboard-session-pr s) :number))
+    (setf (switchboard-session-pr s) nil))
+  (unless (or (null (switchboard-session-cwd s)) (stringp (switchboard-session-cwd s)))
+    (setf (switchboard-session-cwd s) nil)))
+
 (defun switchboard--load ()
   "Add saved sessions that aren't already listed, as EXITED.
 Return the ones added.  Sessions whose directory is gone are dropped."
@@ -2025,6 +2038,7 @@ Return the ones added.  Sessions whose directory is gone are dropped."
           added)
       (dolist (plist saved)
         (let ((s (apply #'switchboard--session-create :status 'exited plist)))
+          (switchboard--sanitize s)
           (cond ((switchboard--find (switchboard-session-id s)))
                 ((not (file-directory-p (switchboard-session-dir s)))
                  (message "Switchboard: dropping %s, %s is gone" (switchboard--title s)
