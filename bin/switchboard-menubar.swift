@@ -168,6 +168,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var snapshot: Snapshot?
     var pending = Data()
     var appearanceWatch: NSKeyValueObservation?
+    var drawn: String?   // what the button shows now, to skip redrawing the same
 
     func applicationDidFinishLaunching(_ note: Notification) {
         menu.delegate = self
@@ -235,6 +236,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isDark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let fg = isDark ? NSColor.white : NSColor.black
         let need = c.waiting + c.error
+        // Setting the image lays the item out again, and that fires the
+        // appearance observer even when nothing changed: redrawing every
+        // time would loop forever.
+        let state = "\(c.waiting) \(c.error) \(todo) \(c.working) \(c.unread) \(isDark)"
+        if state == drawn { return }
+        drawn = state
         var said = [(c.waiting, "need you"), (c.error, "errored"), (todo, "to fix"),
                     (c.working, "working"), (c.unread, "finished")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
         if said.isEmpty { said = ["nothing going on"] }
