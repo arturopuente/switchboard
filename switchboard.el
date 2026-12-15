@@ -5154,14 +5154,18 @@ idle and it has tries left.  You typing in it holds the fix back a moment."
     (apply #'switchboard--gh "pr" args)))
 
 (defun switchboard--gh (&rest args)
-  "Run gh ARGS here, showing its output if it has any."
-  (let ((buf (get-buffer-create "*switchboard-gh*")))
+  "Run gh ARGS here, showing its output if it has any.
+With --web, all it says on success is that it opened the browser:
+that goes unseen, and only a failure shows."
+  (let ((buf (get-buffer-create "*switchboard-gh*"))
+        (web (member "--web" args)))
     (with-current-buffer buf (let ((inhibit-read-only t)) (erase-buffer)))
     (make-process :name "switchboard-gh" :buffer buf :noquery t
                   :command (cons "gh" args)
                   :sentinel (lambda (proc _event)
                               (unless (process-live-p proc)
-                                (when (> (buffer-size (process-buffer proc)) 0)
+                                (when (and (> (buffer-size (process-buffer proc)) 0)
+                                           (not (and web (zerop (process-exit-status proc)))))
                                   (display-buffer (process-buffer proc))))))))
 
 (defun switchboard--mark-opened (s)
