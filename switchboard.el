@@ -938,13 +938,14 @@ With evil the keys apply in insert state only. Setting this with
       (switchboard--set s 'working))
     buf))
 
-(defun switchboard--start (harness root prompt worktree &optional title dir)
+(defun switchboard--start (harness root prompt worktree &optional title dir quiet)
   "Start a HARNESS session in project ROOT, sending PROMPT first.
 With WORKTREE non-nil it gets its own worktree, on a branch named after
 a free handle from `switchboard-names', starting from the branch
 WORKTREE names if it's a string; otherwise it runs in DIR, or ROOT.
 Claude titles the session once its first turn ends; TITLE pins a name
-of your own instead."
+of your own instead.  QUIET leaves the list where it is: an agent
+started this one, not you."
   (setq title (and title (not (string-blank-p title)) title))
   (pcase-let* ((name (switchboard--free-name))
                (`(,dir . ,branch)
@@ -958,7 +959,7 @@ of your own instead."
                    :harness harness :root root :dir dir :branch branch)))
     (setq switchboard--sessions (append switchboard--sessions (list s)))
     (switchboard--save-soon)
-    (switchboard--display-sidebar)
+    (unless quiet (switchboard--display-sidebar))
     (switchboard--spawn s (and prompt (not (string-empty-p prompt)) prompt))
     s))
 
@@ -2575,8 +2576,32 @@ any other --option takes the next argument."
                (format " in %s" elsewhere)
              ""))))
 
-(defun switchboard--sb-run (caller args)
-  (pcase-let* ((`(,options . ,rest) (switchboard--sb-options args '("--worktree" "--keep")))
+(defun switchboard--sb-run-detached (caller harness task title worktree project)
+  "Start a top-level session for CALLER's `sb run --detach': yours, as if
+you had started it, with no parent to report to or be steered by."
+  (when (and title (cl-find title switchboard--sessions :key #'switchboard--title :test #'equal))
+    (user-error "There is already a session named %s" title))
+  (let* ((root (or project (switchboard-session-root caller)))
+         (work (or project (switchboard--work-dir caller)))
+         (dirty (and worktree
+                     (not (string-empty-p (or (switchboard--git work "status" "--porcelain") "")))))
+         (s (switchboard--start harness root
+                                ;; A task that starts with - would be read as an option.
+                                (if (string-prefix-p "-" task) (concat "Task: " task) task)
+                                (and worktree (or (switchboard--git work "rev-parse" "HEAD") t))
+                                title (and (not worktree) work) t)))
+    (concat (format "Started %s (%s) in %s" (or title (switchboard-session-name s)) harness
+                    (abbreviate-file-name (switchboard-session-dir s)))
+            (if worktree (format " on branch %s." (switchboard-session-branch s)) ".")
+            (if dirty
+                "\nIts folder had uncommitted changes this session can't see."
+              "")
+            "\nIt's a session of its own, listed with "
+            (switchboard--project s)
+            "'s sessions. It won't report to you, and sb can't reach it.")))
+
+(cl-defun switchboard--sb-run (caller args)
+  (pcase-let* ((`(,options . ,rest) (switchboard--sb-options args '("--worktree" "--keep" "--detach")))
                (task (car rest))
                (project (when-let* ((spec (alist-get "--project" options nil nil #'equal)))
                           (switchboard--sb-project caller spec)))
@@ -2592,6 +2617,16 @@ any other --option takes the next argument."
       (user-error "Give the task as one quoted argument"))
     (unless (string-match-p "\\`[a-z0-9][a-z0-9-]*\\'" name)
       (user-error "Names use lowercase letters, digits and hyphens: %s" name))
+    (unless (executable-find (symbol-name harness))
+      (user-error "%s isn't installed" harness))
+    (when (alist-get "--detach" options nil nil #'equal)
+      (when (alist-get "--keep" options nil nil #'equal)
+        (user-error "--keep is for helpers; a detached session stays until the user closes it"))
+      (cl-return-from switchboard--sb-run
+        (switchboard--sb-run-detached caller harness task
+                                      (alist-get "--name" options nil nil #'equal)
+                                      (alist-get "--worktree" options nil nil #'equal)
+                                      project)))
     (when (>= (switchboard--helper-depth caller) switchboard--helper-max-depth)
       (user-error "Helpers can only go %d levels deep; do this yourself"
                   switchboard--helper-max-depth))
@@ -2600,8 +2635,6 @@ any other --option takes the next argument."
                   switchboard--helper-max))
     (when (cl-find name (cons root tree) :key #'switchboard--title :test #'equal)
       (user-error "There is already a helper named %s" name))
-    (unless (executable-find (symbol-name harness))
-      (user-error "%s isn't installed" harness))
     (let* ((worktree (alist-get "--worktree" options nil nil #'equal))
            (dirty (and worktree
                        (not (string-empty-p

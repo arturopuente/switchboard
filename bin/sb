@@ -10,7 +10,7 @@ sb starts other coding agents as helpers, each in its own terminal, listed
 under you in the user's sidebar.
 
   sb run [--worktree] [--agent claude|codex|pi] [--name NAME] [--keep]
-         [--project DIR|NAME] "task"
+         [--project DIR|NAME] [--detach] "task"
       Start a helper and return right away. It runs the same agent as you
       unless you pass --agent.
   sb ls                      List your helpers.
@@ -38,6 +38,12 @@ Where it runs:
   changed on your side; it can't see your folder unless you give the path.
   It's listed with that project's sessions, you still steer it with sb, and
   it stays open after it reports, until you or the user close it (sb stop).
+
+  --detach starts a session of the user's own instead of a helper: a
+  top-level session, as if they had started it, in your project or the one
+  --project names. Use it only when the user asks for sessions of their own.
+  It doesn't report to you, sb can't reach it, and it isn't cleaned up; the
+  user closes it. --name names it, --worktree gives it its own branch.
 
 Getting results:
   You do not need to wait. When a helper finishes and you are idle, its result

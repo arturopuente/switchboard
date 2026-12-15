@@ -1825,6 +1825,39 @@ pull request, then your open ones in detail.")
               (should-not (switchboard--helper-p away))))
         (delete-directory other t)))))
 
+;; Saving isn't stubbed: keep it off the real session file.
+(ert-deftest switchboard-test-sb-run-detach-starts-a-top-level-session ()
+  (switchboard-test--with-helpers s
+    (cl-letf (((symbol-function 'switchboard--save-soon) #'ignore)
+              ((symbol-function 'switchboard--display-sidebar)
+               (lambda () (error "It shouldn't move the list"))))
+      (let* ((other (file-name-as-directory (make-temp-file "switchboard-test-ios" t)))
+             (name (file-name-nondirectory (directory-file-name other))))
+        (unwind-protect
+            (progn
+              (let ((out (switchboard-test--sb s "run" "--detach" "--name" "solo" "go")))
+                (should (= (car out) 0))
+                (should (string-match-p "won't report to you" (cdr out))))
+              (let ((d (switchboard-test--helper "solo")))
+                (should-not (switchboard--helper-p d))
+                (should (equal (switchboard-session-task d) "go"))
+                (should (equal (switchboard-session-dir d) (switchboard--work-dir s)))
+                (should (memq d (switchboard--visible))))
+              ;; Not one of the caller's, so sb can't reach it.
+              (should (equal (cdr (switchboard-test--sb s "ls")) "You have no helpers."))
+              (should (= (car (switchboard-test--sb s "stop" "solo")) 1))
+              ;; In another project, too.
+              (should (= (car (switchboard-test--sb s "run" "--detach" "--project" other
+                                                    "--name" "far" "go")) 0))
+              (let ((d (switchboard-test--helper "far")))
+                (should (equal (switchboard-session-root d) other))
+                (should-not (switchboard--helper-p d))
+                (should (assoc name (switchboard--groups))))
+              ;; Names are the user's, so they can't clash with theirs.
+              (should (= (car (switchboard-test--sb s "run" "--detach" "--name" "solo" "go")) 1))
+              (should (= (car (switchboard-test--sb s "run" "--detach" "--keep" "go")) 1)))
+          (delete-directory other t))))))
+
 (ert-deftest switchboard-test-sb-run-refuses-unknown-projects ()
   (switchboard-test--with-helpers s
     (cl-letf (((symbol-function 'project-known-project-roots) #'ignore))

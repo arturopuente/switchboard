@@ -92,7 +92,7 @@ Subagents a session starts are listed under it, each with the tool it's running.
 
 </details>
 
-Agents can also start each other as helpers with the `sb` command. Each helper gets its own terminal, and can run a different agent or use its own worktree. Helpers are listed under the session that started them, and can start helpers of their own. With `--project`, an agent can open a session in another project, such as the iOS app beside a web app. It's listed in that project's group and stays open after it reports, and the agent that opened it can still steer it or close it. Run `bin/sb --skill` for the manual.
+Agents can also start each other as helpers with the `sb` command. Each helper gets its own terminal, and can run a different agent or use its own worktree. Helpers are listed under the session that started them, and can start helpers of their own. With `--project`, an agent can open a session in another project, such as the iOS app beside a web app. It's listed in that project's group and stays open after it reports, and the agent that opened it can still steer it or close it. With `--detach`, the agent starts a session of your own instead, listed at the top level like one you started, with no link back to it. Run `bin/sb --skill` for the manual.
 
 ![A helper's terminal open beside the list, with its row under the parent session and a nested helper below it](docs/screenshots/helpers-light.png)
 
