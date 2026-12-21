@@ -86,6 +86,7 @@
 (declare-function ghostel-send-string "ghostel")
 (declare-function ghostel--send-event "ghostel")
 (defvar ghostel-kill-buffer-on-exit)
+(defvar ghostel-notification-function)
 (defvar ghostel-query-before-killing)
 (defvar ghostel-shell)
 (defvar ghostel--term)
@@ -924,6 +925,9 @@ With evil the keys apply in insert state only. Setting this with
                   ;; which Emacs would underline.
                   nobreak-char-display nil
                   ghostel-kill-buffer-on-exit nil
+                  ;; The agent's own terminal notifications would echo its
+                  ;; question again below; switchboard notifies already.
+                  ghostel-notification-function nil
                   header-line-format '(:eval switchboard--terminal-header-image)
                   ;; ESC interrupts the agent.  evil-ghostel's `auto' only sends
                   ;; it to full-screen apps, and Claude Code isn't one, so ESC
