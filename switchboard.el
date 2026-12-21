@@ -633,13 +633,14 @@ If it has exited since, offer to resume it."
       (when (zerop (apply #'call-process "git" nil t nil args))
         (string-trim (buffer-string))))))
 
-(defun switchboard--add-worktree (root name &optional start)
+(defun switchboard--add-worktree (root name &optional start branch)
   "Create (or reuse) a worktree for NAME off ROOT.  Return (DIR . BRANCH).
-A new branch starts from START, or ROOT's checked-out commit."
+It's on BRANCH, or sb/NAME; a new branch starts from START, or ROOT's
+checked-out commit."
   (let* ((repo (file-name-nondirectory (directory-file-name root)))
          (dir (file-name-as-directory
                (expand-file-name (concat repo "/" name) switchboard-worktree-directory)))
-         (branch (concat "sb/" name)))
+         (branch (or branch (concat "sb/" name))))
     (unless (file-directory-p dir)
       (make-directory (file-name-directory (directory-file-name dir)) t)
       (let ((args (if (switchboard--git root "rev-parse" "--verify" "--quiet"
@@ -944,17 +945,18 @@ With evil the keys apply in insert state only. Setting this with
 
 (defun switchboard--start (harness root prompt worktree &optional title dir quiet name)
   "Start a HARNESS session in project ROOT, sending PROMPT first.
-With WORKTREE non-nil it gets its own worktree, on a branch named after
-NAME, or a free handle from `switchboard-names', starting from the branch
+With WORKTREE non-nil it gets its own worktree, on a branch named NAME,
+or after a free handle from `switchboard-names', starting from the branch
 WORKTREE names if it's a string; otherwise it runs in DIR, or ROOT.
 Claude titles the session once its first turn ends; TITLE pins a name
 of your own instead.  QUIET leaves the list where it is: an agent
 started this one, not you."
   (setq title (and title (not (string-blank-p title)) title))
-  (pcase-let* ((name (or name (switchboard--free-name)))
+  (pcase-let* ((own name)
+               (name (or name (switchboard--free-name)))
                (`(,dir . ,branch)
                 (if worktree
-                    (switchboard--add-worktree root name (and (stringp worktree) worktree))
+                    (switchboard--add-worktree root name (and (stringp worktree) worktree) own)
                   (let ((dir (or dir root)))
                     (cons dir (switchboard--git dir "branch" "--show-current")))))
                (s (switchboard--session-create
