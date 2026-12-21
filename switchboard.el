@@ -942,16 +942,16 @@ With evil the keys apply in insert state only. Setting this with
       (switchboard--set s 'working))
     buf))
 
-(defun switchboard--start (harness root prompt worktree &optional title dir quiet)
+(defun switchboard--start (harness root prompt worktree &optional title dir quiet name)
   "Start a HARNESS session in project ROOT, sending PROMPT first.
 With WORKTREE non-nil it gets its own worktree, on a branch named after
-a free handle from `switchboard-names', starting from the branch
+NAME, or a free handle from `switchboard-names', starting from the branch
 WORKTREE names if it's a string; otherwise it runs in DIR, or ROOT.
 Claude titles the session once its first turn ends; TITLE pins a name
 of your own instead.  QUIET leaves the list where it is: an agent
 started this one, not you."
   (setq title (and title (not (string-blank-p title)) title))
-  (pcase-let* ((name (switchboard--free-name))
+  (pcase-let* ((name (or name (switchboard--free-name)))
                (`(,dir . ,branch)
                 (if worktree
                     (switchboard--add-worktree root name (and (stringp worktree) worktree))
@@ -2582,8 +2582,11 @@ any other --option takes the next argument."
 
 (defun switchboard--sb-run-detached (caller harness task title worktree project)
   "Start a top-level session for CALLER's `sb run --detach': yours, as if
-you had started it, with no parent to report to or be steered by."
-  (when (and title (cl-find title switchboard--sessions :key #'switchboard--title :test #'equal))
+you had started it, with no parent to report to or be steered by.
+TITLE, if given, also names its branch and worktree."
+  (when (and title (or (cl-find title switchboard--sessions :key #'switchboard--title :test #'equal)
+                       (cl-find title switchboard--sessions :key #'switchboard-session-name
+                                :test #'equal)))
     (user-error "There is already a session named %s" title))
   (let* ((root (or project (switchboard-session-root caller)))
          (work (or project (switchboard--work-dir caller)))
@@ -2593,7 +2596,7 @@ you had started it, with no parent to report to or be steered by."
                                 ;; A task that starts with - would be read as an option.
                                 (if (string-prefix-p "-" task) (concat "Task: " task) task)
                                 (and worktree (or (switchboard--git work "rev-parse" "HEAD") t))
-                                title (and (not worktree) work) t)))
+                                title (and (not worktree) work) t title)))
     (concat (format "Started %s (%s) in %s" (or title (switchboard-session-name s)) harness
                     (abbreviate-file-name (switchboard-session-dir s)))
             (if worktree (format " on branch %s." (switchboard-session-branch s)) ".")

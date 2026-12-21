@@ -43,7 +43,8 @@ Where it runs:
   top-level session, as if they had started it, in your project or the one
   --project names. Use it only when the user asks for sessions of their own.
   It doesn't report to you, sb can't reach it, and it isn't cleaned up; the
-  user closes it. --name names it, --worktree gives it its own branch.
+  user closes it. --name names it, and with --worktree its own branch and
+  folder too: sb/NAME, picked up as is if that branch already exists.
 
 Getting results:
   You do not need to wait. When a helper finishes and you are idle, its result

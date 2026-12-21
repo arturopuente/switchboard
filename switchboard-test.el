@@ -1853,6 +1853,15 @@ pull request, then your open ones in detail.")
                 (should (equal (switchboard-session-root d) other))
                 (should-not (switchboard--helper-p d))
                 (should (assoc name (switchboard--groups))))
+              ;; With a worktree, the name is its branch and folder too.
+              (cl-letf (((symbol-function 'switchboard--add-worktree)
+                         (lambda (_root name &optional _start)
+                           (cons (concat "/wt/" name "/") (concat "sb/" name)))))
+                (should (= (car (switchboard-test--sb s "run" "--detach" "--worktree"
+                                                      "--name" "fix-login" "go")) 0)))
+              (let ((d (switchboard-test--helper "fix-login")))
+                (should (equal (switchboard-session-branch d) "sb/fix-login"))
+                (should (equal (switchboard-session-dir d) "/wt/fix-login/")))
               ;; Names are the user's, so they can't clash with theirs.
               (should (= (car (switchboard-test--sb s "run" "--detach" "--name" "solo" "go")) 1))
               (should (= (car (switchboard-test--sb s "run" "--detach" "--keep" "go")) 1)))
