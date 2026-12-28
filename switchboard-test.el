@@ -735,12 +735,12 @@ from the session's own folder, and wait for git to be read."
 (ert-deftest switchboard-test-kill-removes-a-merged-clean-worktree ()
   (switchboard-test--with-worktrees '("wren")
     (let* ((switchboard--sessions nil)
-           (s (switchboard-test--wt-session root (wt "wren") :branch "sb/wren")))
-      (should (string-match-p "Removed .* and branch sb/wren" (switchboard-test--kill s '(?y))))
+           (s (switchboard-test--wt-session root (wt "wren") :branch "wren")))
+      (should (string-match-p "Removed .* and branch wren" (switchboard-test--kill s '(?y))))
       (should (equal (mapcar (lambda (e) (plist-get e :id)) switchboard--recent) '("wren-0001")))
       (should-not (memq s switchboard--sessions))
       (should-not (file-directory-p (wt "wren")))
-      (should-not (switchboard--git root "rev-parse" "--verify" "--quiet" "sb/wren")))))
+      (should-not (switchboard--git root "rev-parse" "--verify" "--quiet" "wren")))))
 
 (ert-deftest switchboard-test-kill-cleans-up-without-waiting ()
   ;; Listed under "Cleaning up" while the worktree goes, then closed.
@@ -772,9 +772,9 @@ from the session's own folder, and wait for git to be read."
     (git (wt "wren") "commit" "-q" "--allow-empty" "-m" "work")
     (let* ((switchboard--sessions nil)
            (s (switchboard-test--wt-session root (wt "wren"))))
-      (should (string-match-p "kept unmerged branch sb/wren" (switchboard-test--kill s '(?y))))
+      (should (string-match-p "kept unmerged branch wren" (switchboard-test--kill s '(?y))))
       (should-not (file-directory-p (wt "wren")))
-      (should (switchboard--git root "rev-parse" "--verify" "--quiet" "sb/wren")))))
+      (should (switchboard--git root "rev-parse" "--verify" "--quiet" "wren")))))
 
 (ert-deftest switchboard-test-kill-asks-before-throwing-away-changes ()
   (switchboard-test--with-worktrees '("wren")
@@ -828,7 +828,7 @@ from the session's own folder, and wait for git to be read."
     (with-temp-file (expand-file-name "new" (wt "c")) (insert "x"))
     (let ((switchboard--sessions nil) asked)
       (should (equal (mapcar #'cddr (switchboard--orphan-worktrees))
-                     '(("sb/a" t nil) ("sb/b" nil nil) ("sb/c" t t))))
+                     '(("a" t nil) ("b" nil nil) ("c" t t))))
       (cl-letf (((symbol-function 'completing-read-multiple)
                  (lambda (_ choices &rest _) (mapcar #'car choices)))
                 ((symbol-function 'yes-or-no-p) (lambda (p) (push p asked) t))
@@ -840,8 +840,8 @@ from the session's own folder, and wait for git to be read."
       (should-not (switchboard--orphan-worktrees))
       ;; Asked about c's changes and b's unmerged branch, which it kept.
       (should (= (length asked) 2))
-      (should (switchboard--git root "rev-parse" "--verify" "--quiet" "sb/b"))
-      (should-not (switchboard--git root "rev-parse" "--verify" "--quiet" "sb/a")))))
+      (should (switchboard--git root "rev-parse" "--verify" "--quiet" "b"))
+      (should-not (switchboard--git root "rev-parse" "--verify" "--quiet" "a")))))
 
 (ert-deftest switchboard-test-groups-keep-your-order ()
   (let* ((mk (lambda (name root)
@@ -1058,7 +1058,7 @@ pull request, then your open ones in detail.")
 
 (ert-deftest switchboard-test-row-draws-a-work-badge ()
   (switchboard-test--with-session s
-    (setf (switchboard-session-branch s) "sb/heron"
+    (setf (switchboard-session-branch s) "heron"
           (switchboard-session-status s) 'working
           (switchboard-session-pr s) '(:number 9 :state open :checks failing))
     (should (equal (switchboard--work-badge s) '("✗ CI" . switchboard-failing)))
@@ -1352,8 +1352,8 @@ pull request, then your open ones in detail.")
         (should-not (plist-get (gethash "quiet" table) :pushed))))))
 
 (ert-deftest switchboard-test-parse-git-handles-binary-files ()
-  (should (equal (switchboard--parse-git "sb/heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
-                 '("sb/heron" 4 1 0))))
+  (should (equal (switchboard--parse-git "heron\n@@\n-\t-\timg.png\n4\t1\ta.el\n@@\n")
+                 '("heron" 4 1 0))))
 
 (ert-deftest switchboard-test-events-go-to-their-conversation ()
   ;; A background agent's worker can carry another session's SWITCHBOARD_ID.
@@ -1855,8 +1855,8 @@ pull request, then your open ones in detail.")
                 (should (assoc name (switchboard--groups))))
               ;; With a worktree, the name is its branch and folder too.
               (cl-letf (((symbol-function 'switchboard--add-worktree)
-                         (lambda (_root name &optional _start branch)
-                           (cons (concat "/wt/" name "/") (or branch (concat "sb/" name))))))
+                         (lambda (_root name &optional _start)
+                           (cons (concat "/wt/" name "/") name))))
                 (should (= (car (switchboard-test--sb s "run" "--detach" "--worktree"
                                                       "--name" "fix-login" "go")) 0)))
               (let ((d (switchboard-test--helper "fix-login")))
@@ -1975,8 +1975,8 @@ pull request, then your open ones in detail.")
   (switchboard-test--with-helpers s
     (switchboard-test--sb s "run" "--name" "a" "work")
     (let ((a (switchboard-test--helper "a")))
-      (setf (switchboard-session-worktree a) t (switchboard-session-branch a) "sb/a-1")
-      (should (string-match-p "branch=\"sb/a-1\"" (switchboard--helper-report-text a)))
+      (setf (switchboard-session-worktree a) t (switchboard-session-branch a) "a-1")
+      (should (string-match-p "branch=\"a-1\"" (switchboard--helper-report-text a)))
       (should (string-match-p "No report; see: sb read a" (switchboard--helper-report-text a))))))
 
 (ert-deftest switchboard-test-long-helper-report-is-cut ()
@@ -2176,7 +2176,7 @@ pull request, then your open ones in detail.")
     (switchboard-test--sb s "run" "--name" "reviewer" "check the retry logic")
     (let ((h (switchboard-test--helper "reviewer")))
       (should (switchboard--helper-row h 0 nil 400 nil (switchboard--palette)))
-      (setf (switchboard-session-worktree h) t (switchboard-session-branch h) "sb/x"
+      (setf (switchboard-session-worktree h) t (switchboard-session-branch h) "x"
             (switchboard-session-held h) t)
       (should (switchboard--helper-row h 1 t 400 t (switchboard--palette)))
       (should (switchboard--row s 1 400 nil (switchboard--palette))))))
@@ -2302,7 +2302,7 @@ pull request, then your open ones in detail.")
   (switchboard-test--with-worktree-helper h s
     (let ((dir (switchboard-session-dir h)))
       (should (file-directory-p dir))
-      (should (string-prefix-p "sb/w-" (switchboard-session-branch h)))
+      (should (string-prefix-p "w-" (switchboard-session-branch h)))
       (switchboard-test--expire h)
       (should-not (memq h switchboard--sessions))
       (switchboard-test--finish-cleaning)
