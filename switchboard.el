@@ -3189,6 +3189,9 @@ new comments there are, and from whom."
 (defvar switchboard--drawn-images nil
   "Images the last render drew.")
 
+(defvar switchboard--older-images nil
+  "Images the render before the last drew.")
+
 (defun switchboard--image (svg)
   ;; :scale 1, or `image-scaling-factor' enlarges it with big fonts.
   (let ((image (svg-image svg :scale 1 :ascent 'center)))
@@ -3224,14 +3227,22 @@ spares redrawing all the others twice a second."
   (and (memq (switchboard-session-status s) '(working agents)) (float-time)))
 
 (defun switchboard--flush-images ()
-  "Drop the images the last render drew that this one replaced.
+  "Drop the images that neither this render nor the last one drew.
 Emacs caches each image for `image-cache-eviction-delay' seconds, and a
 working session's spinner draws new ones twice a second: unflushed, they
-add up to hundreds of megabytes."
-  (dolist (image switchboard--drawn-images)
-    (unless (member image switchboard--images)
+add up to hundreds of megabytes.
+
+An image the last render drew may still be on screen, so it stays
+cached a render longer.  Flushing it frees its id, the next image takes
+that id, and a frame showing the old one sees the same glyph and keeps
+the old picture.  Emacs only redraws the first frame in `frame-list'
+after a flush: in any other frame, the list would freeze."
+  (dolist (image switchboard--older-images)
+    (unless (or (member image switchboard--drawn-images)
+                (member image switchboard--images))
       (image-flush image t)))
-  (setq switchboard--drawn-images switchboard--images
+  (setq switchboard--older-images switchboard--drawn-images
+        switchboard--drawn-images switchboard--images
         switchboard--images nil
         switchboard--cache (or switchboard--cache-next switchboard--cache)
         switchboard--cache-next nil))

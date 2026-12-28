@@ -2413,6 +2413,35 @@ pull request, then your open ones in detail.")
     (should (equal (switchboard--fold-summary (mapcar mk '(paused))) "1 paused"))
     (should (equal (switchboard--fold-summary (mapcar mk '(ready stopped))) "2 active"))))
 
+(ert-deftest switchboard-test-flush-keeps-images-a-render-longer ()
+  ;; Seen for real: with a second frame, the list froze on an old picture.
+  ;; Flushing an image frees its id for the next image, and only the first
+  ;; frame in `frame-list' is redrawn; another frame showing the old image
+  ;; saw an identical glyph and kept it.  So nothing the last render drew,
+  ;; and might still be on screen, is flushed.
+  (let ((switchboard--images nil)
+        (switchboard--drawn-images nil)
+        (switchboard--older-images nil)
+        (switchboard--cache (make-hash-table :test 'equal))
+        (switchboard--cache-next nil)
+        (flushed nil)
+        (a '(image :type svg :data "a"))
+        (b '(image :type svg :data "b"))
+        (c '(image :type svg :data "c")))
+    (cl-letf (((symbol-function 'image-flush) (lambda (spec &rest _) (push spec flushed))))
+      (cl-flet ((render (&rest images)
+                  (setq switchboard--images (copy-sequence images))
+                  (switchboard--flush-images)))
+        (render a b)
+        (render a c)                    ; b may still be on screen
+        (should-not flushed)
+        (render a c)                    ; now it can't be
+        (should (equal flushed (list b)))
+        (render a)
+        (should (equal flushed (list b)))
+        (render a)
+        (should (equal flushed (list c b)))))))
+
 (ert-deftest switchboard-test-selection-survives-point-on-a-newline ()
   ;; Seen for real: the highlight jumped to the first session while you
   ;; worked in another; point had landed on that row's newline.
