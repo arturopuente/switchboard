@@ -2167,8 +2167,14 @@ folder's latest."
     (if (not exited)
         (message "No exited sessions to resume")
       (switchboard--display-sidebar)
-      (dolist (s exited) (switchboard-resume s))
-      (message "Resumed %d session%s" (length exited) (if (cdr exited) "s" "")))))
+      ;; One that can't resume doesn't keep the rest from it.
+      (let ((resumed 0) problems)
+        (dolist (s exited)
+          (condition-case err
+              (progn (switchboard-resume s) (cl-incf resumed))
+            (user-error (push (error-message-string err) problems))))
+        (message "Resumed %d session%s%s" resumed (if (= resumed 1) "" "s")
+                 (mapconcat (lambda (p) (concat "\n" p)) (nreverse problems) ""))))))
 
 
 ;;; Helpers
@@ -4752,17 +4758,36 @@ remove that too, and its branch if it's merged.  Kept, it's for
 
 (defun switchboard-reopen (entry)
   "Bring back a closed session, ENTRY in the list's recent ones.
-It resumes in its folder, continuing the same conversation."
-  (let ((dir (plist-get entry :dir)))
-    (unless (file-directory-p dir)
-      (user-error "Its folder, %s, is gone" (abbreviate-file-name dir)))
-    (let ((s (apply #'switchboard--session-create :status 'exited
-                    (cl-loop for (k v) on entry by #'cddr
-                             unless (eq k :closed) nconc (list k v)))))
-      (setq switchboard--recent (delq entry switchboard--recent)
-            switchboard--sessions (append switchboard--sessions (list s)))
-      (switchboard--save-soon)
-      (switchboard-resume s))))
+It resumes in its folder, or where `switchboard--resume-dir' says if
+that's gone, continuing the same conversation."
+  (let ((s (apply #'switchboard--session-create :status 'exited
+                  (cl-loop for (k v) on entry by #'cddr
+                           unless (eq k :closed) nconc (list k v)))))
+    (switchboard--resume-dir s)         ; stays listed if there's nowhere to
+    (setq switchboard--recent (delq entry switchboard--recent)
+          switchboard--sessions (append switchboard--sessions (list s)))
+    (switchboard--save-soon)
+    (switchboard-resume s)))
+
+(defun switchboard--resume-dir (s)
+  "The folder to resume S in: the one it started in.
+If that's gone, a worktree removed since, it's the checkout S last
+worked in, or else its project's main one.  Signal an error if S can't
+continue its conversation from another folder."
+  (let ((dir (switchboard-session-dir s))
+        (cwd (switchboard-session-cwd s))
+        (root (switchboard-session-root s)))
+    (cond ((file-directory-p dir) dir)
+          ;; Without an id it would continue that folder's latest, someone
+          ;; else's; Pi looks an id up by folder, and starts afresh.
+          ((and (switchboard-session-resume-id s)
+                (not (eq (switchboard-session-harness s) 'pi))
+                (cond ((and cwd (file-directory-p cwd))
+                       (or (car (switchboard--checkout cwd)) (file-name-as-directory cwd)))
+                      ((and root (file-directory-p root))
+                       (switchboard--main-checkout root)))))
+          (t (user-error "Can't resume %s: its folder, %s, is gone"
+                         (switchboard--title s) (abbreviate-file-name dir))))))
 
 (defun switchboard-forget (entry)
   "Drop ENTRY from the list's recently closed sessions."
@@ -5030,7 +5055,8 @@ On a recently closed one, reopen it."
     (when (and (buffer-live-p (switchboard-session-buffer s))
                (process-live-p (get-buffer-process (switchboard-session-buffer s))))
       (user-error "%s is still running" (switchboard--title s)))
-    (setf (switchboard-session-detail s) nil)   ; why it exited
+    (setf (switchboard-session-dir s) (switchboard--resume-dir s)
+          (switchboard-session-detail s) nil)   ; why it exited
     (switchboard--set s 'ready)
     (switchboard--update-git s)        ; it may have moved while nothing ran
     (switchboard--spawn s nil t)))

@@ -726,6 +726,34 @@ from the session's own folder, and wait for git to be read."
             (goto-char (point-min))
             (should (equal (switchboard--new-scope) (list root "wren")))))))))
 
+;; Its worktree removed, it resumes where it moved to, or in the project.
+(ert-deftest switchboard-test-resume-when-its-worktree-is-gone ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktrees '("wren" "ibis")
+      (let ((sub (expand-file-name "src/" (wt "ibis")))
+            spawned)
+        (make-directory sub)
+        (setf (switchboard-session-root s) root
+              (switchboard-session-dir s) (wt "wren")
+              (switchboard-session-cwd s) sub
+              (switchboard-session-resume-id s) "conv-1")
+        (should (equal (switchboard--resume-dir s) (wt "wren")))
+        (delete-directory (wt "wren") t)
+        (should (equal (switchboard--resume-dir s) (wt "ibis")))
+        (delete-directory (wt "ibis") t)
+        ;; Pi, and one with no id, would lose the conversation.
+        (setf (switchboard-session-harness s) 'pi)
+        (should-error (switchboard--resume-dir s) :type 'user-error)
+        (setf (switchboard-session-harness s) 'claude
+              (switchboard-session-resume-id s) nil)
+        (should-error (switchboard--resume-dir s) :type 'user-error)
+        (setf (switchboard-session-resume-id s) "conv-1")
+        (cl-letf (((symbol-function 'switchboard--update-git) #'ignore)
+                  ((symbol-function 'switchboard--spawn)
+                   (lambda (x &rest _) (setq spawned (switchboard-session-dir x)))))
+          (switchboard-resume s))
+        (should (equal spawned root))))))
+
 (defun switchboard-test--finish-cleaning ()
   "Wait out the worktree removals listed, as the once-a-second check does."
   (cl-letf (((symbol-function 'switchboard--render) #'ignore))
@@ -925,7 +953,9 @@ from the session's own folder, and wait for git to be read."
         (should-not (cl-find "heron-0001" switchboard--recent
                              :key (lambda (e) (plist-get e :id)) :test #'equal))
         ;; Not when its folder has gone; x forgets it.
-        (let ((entry (append (list :closed 0 :dir "/no/such/folder/") (cddr (car switchboard--recent)))))
+        (let ((entry (append (list :closed 0 :dir "/no/such/folder/"
+                                   :root "/no/such/folder/")
+                             (cddr (car switchboard--recent)))))
           (push entry switchboard--recent)
           (should-error (switchboard-reopen entry) :type 'user-error)
           (switchboard-forget entry)
