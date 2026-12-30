@@ -699,6 +699,33 @@ from the session's own folder, and wait for git to be read."
              ,@body)
          (delete-directory top t)))))
 
+;; A row's worktree can be gone, and starting there failed.
+(ert-deftest switchboard-test-new-session-starts-in-the-main-checkout ()
+  (switchboard-test--with-session s
+    (switchboard-test--with-worktrees '("wren")
+      (let ((main (file-truename root)))
+        ;; From a project that is a worktree, or a plain folder.
+        (should (equal (switchboard--main-checkout (wt "wren")) main))
+        (should (equal (switchboard--main-checkout root) root))
+        (should (equal (switchboard--main-checkout top) top))
+        (cl-letf (((symbol-function 'switchboard--current-project)
+                   (lambda () (wt "wren"))))
+          (with-temp-buffer
+            (should (equal (switchboard--new-scope) (list main)))))
+        ;; From a session's terminal and its row, its worktree removed.
+        (setf (switchboard-session-root s) root
+              (switchboard-session-dir s) (wt "wren")
+              (switchboard-session-branch s) "wren")
+        (delete-directory (wt "wren") t)
+        (with-temp-buffer
+          (setq-local switchboard--session s)
+          (should (equal (switchboard--new-scope) (list root "wren"))))
+        (with-temp-buffer
+          (let ((switchboard--buffer-name (buffer-name)))
+            (insert (propertize "row" 'switchboard-session s))
+            (goto-char (point-min))
+            (should (equal (switchboard--new-scope) (list root "wren")))))))))
+
 (defun switchboard-test--finish-cleaning ()
   "Wait out the worktree removals listed, as the once-a-second check does."
   (cl-letf (((symbol-function 'switchboard--render) #'ignore))

@@ -971,19 +971,36 @@ started this one, not you."
 ;; A menu like magit's, so a session starts with one key: pick the
 ;; options first if you want any, then press the harness.
 
+(defun switchboard--main-checkout (dir)
+  "The main checkout of the repository DIR is a linked worktree of, or
+DIR itself if it isn't in one."
+  (let* ((dir (file-name-as-directory (expand-file-name dir)))
+         (checkout (and (file-directory-p dir) (switchboard--checkout dir)))
+         (common (cdr checkout)))
+    (if (and common
+             ;; The main checkout has a .git folder; a worktree, a file.
+             (file-regular-p (expand-file-name ".git" (car checkout)))
+             ;; Not a submodule's or a bare repository's.
+             (equal (file-name-nondirectory (directory-file-name common)) ".git"))
+        (file-name-directory (directory-file-name common))
+      dir)))
+
 (defun switchboard--new-scope ()
-  "(ROOT DIR BRANCH) for a new session: the row at point's, or this project."
-  (let ((here (and (eq (current-buffer) (get-buffer switchboard--buffer-name))
-                   (get-text-property (point) 'switchboard-session)))
-        (project (switchboard--current-project)))
-    (cond (here (list (switchboard-session-root here) (switchboard-session-dir here)
-                      (switchboard-session-branch here)))
-          (project (list (file-name-as-directory (expand-file-name project)))))))
+  "(ROOT BRANCH) for a new session: those of the row at point, or of the
+session whose terminal this is, or else this project's root.  ROOT is the
+main checkout, never a session's worktree, which can be gone by now."
+  (if-let* ((here (if (eq (current-buffer) (get-buffer switchboard--buffer-name))
+                      (get-text-property (point) 'switchboard-session)
+                    switchboard--session)))
+      (list (switchboard--main-checkout (switchboard-session-root here))
+            (switchboard-session-branch here))
+    (when-let* ((project (switchboard--current-project)))
+      (list (switchboard--main-checkout project)))))
 
 (defun switchboard--new-description ()
   (let ((scope (transient-scope)))
     (format "New session in %s"
-            (propertize (if scope (abbreviate-file-name (or (nth 1 scope) (car scope)))
+            (propertize (if scope (abbreviate-file-name (car scope))
                           "a project you pick")
                         'face 'transient-value))))
 
@@ -1007,12 +1024,12 @@ started this one, not you."
          (root (if other
                    (file-name-as-directory (expand-file-name other))
                  (or (car scope) (switchboard--read-project))))
-         (from (and (not other) (transient-arg-value "--from-branch" args) (nth 2 scope)))
+         (from (and (not other) (transient-arg-value "--from-branch" args) (nth 1 scope)))
          (worktree (or from (transient-arg-value "--worktree" args))))
     (when (and worktree (not (switchboard--git root "rev-parse" "--git-dir")))
       (user-error "%s is not a git repository" (abbreviate-file-name root)))
     (switchboard--start harness root (transient-arg-value "--prompt=" args) worktree
-                        (transient-arg-value "--name=" args) (and (not other) (nth 1 scope)))))
+                        (transient-arg-value "--name=" args))))
 
 (transient-define-suffix switchboard-new-claude ()
   "Start a Claude Code session."
@@ -1031,11 +1048,11 @@ started this one, not you."
 
 ;;;###autoload (autoload 'switchboard-new "switchboard" nil t)
 (transient-define-prefix switchboard-new ()
-  "Start a new session, in the project and folder of the row at point."
+  "Start a new session in the main checkout of the project at point."
   [:description switchboard--new-description
    ("-w" "New worktree" "--worktree")
    ("-b" "New worktree from its branch" "--from-branch"
-    :if (lambda () (nth 2 (transient-scope))))
+    :if (lambda () (nth 1 (transient-scope))))
    ("-n" "Name" "--name=")
    ("-p" "First prompt" "--prompt=")
    ("-P" "Other project" "--project=" :reader switchboard--read-project-option)]
